@@ -1093,7 +1093,7 @@ test_tunnel_realip_conf() {
     grep -q 'real_ip_header X-Forwarded-For;' "$NGINX_TUNNEL_CONF" && pass "XFF header source" || fail "real_ip_header wrong"
     grep -q 'real_ip_recursive off;' "$NGINX_TUNNEL_CONF" && pass "recursive off (spoof-proof)" || fail "real_ip_recursive wrong"
     # Must NOT trust any non-loopback source.
-    if grep 'set_real_ip_from' "$NGINX_TUNNEL_CONF" | grep -vq '127\.0\.0\.1'; then
+    if grep -vq '127\.0\.0\.1' < <(grep 'set_real_ip_from' "$NGINX_TUNNEL_CONF"); then
         fail "unexpected extra trusted proxy"
     else
         pass "no extra trusted proxies"
@@ -1585,7 +1585,7 @@ EOF
     done
     grep -qE '^[[:space:]]+create' "$lr" && fail "create used together with copytruncate" || pass "no create (copytruncate keeps the writer's fd valid)"
 
-    head -1 "$stock" | grep -qx '/var/log/nginx/access.log /var/log/nginx/error.log {' \
+    grep -qx '/var/log/nginx/access.log /var/log/nginx/error.log {' < <(head -1 "$stock") \
         && pass "stock nginx stanza narrowed to access.log + error.log" || fail "stock nginx glob not narrowed: $(head -1 "$stock")"
     grep -q 'invoke-rc.d nginx rotate' "$stock" && pass "rest of the stock stanza untouched" || fail "stock stanza body damaged"
     inode_after=$(stat -c %i "$stock")
@@ -2025,7 +2025,7 @@ test_gui_unit_stop_behaviour() {
     rm -f "$GUI_UNIT"
     _loxprox_write_gui_unit
     grep -q '^After=network.target$' "$GUI_UNIT" && pass "After=network.target only" || fail "After= line: $(grep '^After=' "$GUI_UNIT")"
-    if grep -vE '^#' "$GUI_UNIT" | grep -q 'nginx\.service'; then fail "panel unit still ordered against nginx"; else pass "no ordering against nginx (nginx's stop no longer waits for the panel)"; fi
+    if grep -q 'nginx\.service' < <(grep -vE '^#' "$GUI_UNIT"); then fail "panel unit still ordered against nginx"; else pass "no ordering against nginx (nginx's stop no longer waits for the panel)"; fi
     grep -q '^TimeoutStopSec=10$' "$GUI_UNIT" && pass "TimeoutStopSec=10" || fail "TimeoutStopSec missing"
 }
 
@@ -2872,7 +2872,7 @@ test_trap_exempt() {
     grep -qE '203\.0\.113\.10|2001:db8:10::' <<<"$geo" && fail "an exempt entry is in the trusted geo \$loxprox_lan" \
                                                     || pass "exempt entries are NOT in the trusted geo \$loxprox_lan"
     grep -qF 'map "$loxprox_trap_exempt:$loxprox_trap" $loxprox_trap_logged {' "$NGINX_SITE" \
-        && awk '/\$loxprox_trap_logged \{/ {on = 1; next} on && /^\}/ {exit} on' "$NGINX_SITE" | grep -qE '^ +"0:1" +1;$' \
+        && grep -qE '^ +"0:1" +1;$' < <(awk '/\$loxprox_trap_logged \{/ {on = 1; next} on && /^\}/ {exit} on' "$NGINX_SITE") \
         && pass "real server logs a trap hit only for a non-exempt source" || fail "\$loxprox_trap_logged map missing"
     out=$(awk '/^map \$loxprox_trap_exempt \$loxprox_trap_server_logged \{/ {on = 1; next} on && /^\}/ {exit} on' "$NGINX_SITE")
     grep -qE '^ +default +1;$' <<<"$out" && grep -qE '^ +1 +0;$' <<<"$out" \
@@ -3297,6 +3297,8 @@ test_tls_groups() {
     local want='    ssl_ecdh_curve      "X25519MLKEM768 / X25519:prime256v1:secp384r1";'
     local tls_log='    access_log          /var/log/nginx/loxprox-tls.log loxprox_tls;'
     local fp_on fp_off n
+    # An earlier test leaves TLS_DOMAIN empty; the TLS block needs a name.
+    local TLS_DOMAIN="loxprox.example.com" EXTRA_SERVER_NAMES=""
     MOCK_PROBE_SEEN="$MOCK_ROOT/probe.seen"
     nginx() { nginx_probe_mock "$@"; }
 

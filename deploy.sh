@@ -3678,7 +3678,7 @@ setup_gui() {
             local static_dst
             static_dst="$(dirname "$GUI_APP")/static"
             rm -rf "$static_dst"
-            cp -r "$static_src" "$static_dst"
+            cp -R "$static_src" "$static_dst"
             chmod -R a+rX "$static_dst"
             info "Installed: $static_dst (panel assets + fonts — offline)"
 

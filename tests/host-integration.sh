@@ -142,7 +142,7 @@ t_journald() {
     setup_journald >/dev/null 2>&1 && pass "setup_journald returns 0" || fail "setup_journald failed"
     systemctl is-active --quiet systemd-journald && pass "systemd-journald active after the restart" \
                                                  || fail "systemd-journald NOT active after the restart"
-    systemd-analyze cat-config systemd/journald.conf 2>/dev/null | grep -qx "SystemMaxUse=${JOURNALD_SYSTEM_MAX_USE}" \
+    grep -qx "SystemMaxUse=${JOURNALD_SYSTEM_MAX_USE}" < <(systemd-analyze cat-config systemd/journald.conf 2>/dev/null) \
         && pass "effective journald config carries SystemMaxUse=${JOURNALD_SYSTEM_MAX_USE}" \
         || fail "SystemMaxUse not in the effective journald config"
     sleep 2
@@ -155,7 +155,7 @@ t_journald() {
     fi
     logger -t loxprox-ci "journald-still-logging-$t0"
     sleep 1
-    journalctl -t loxprox-ci --since "@$t0" -o cat --no-pager | grep -q "journald-still-logging-$t0" \
+    grep -q "journald-still-logging-$t0" < <(journalctl -t loxprox-ci --since "@$t0" -o cat --no-pager) \
         && pass "logging works after the restart" || fail "message logged after the restart not found"
 
     inv_before=$(systemctl show -p InvocationID --value systemd-journald)
@@ -203,7 +203,7 @@ t_auditd() {
         # a PATH record of the same event naming the probe file.
         serials=$(grep -F "key=\"$key\"" "$log" | grep -oE 'audit\([0-9.]+:[0-9]+\)' | sort -u)
         if [[ -n "$serials" ]] \
-            && grep -F -f <(printf '%s\n' "$serials") "$log" | grep -q "name=\"${dir}ci-audit-probe\""; then
+            && grep -q "name=\"${dir}ci-audit-probe\"" < <(grep -F -f <(printf '%s\n' "$serials") "$log"); then
             pass "write under $dir produced an audit event with key $key (raw audit.log; ausearch returned: $(tail -1 <<<"$events"))"
         else
             fail "no audit event for ${dir}ci-audit-probe under key $key"
@@ -389,7 +389,7 @@ t_panel_stop() {
         && pass "systemctl stop took $(awk -v a="$t0" -v b="$t1" 'BEGIN {printf "%.1f", b - a}') s (was ~90 s + SIGKILL)" \
         || fail "systemctl stop took $(awk -v a="$t0" -v b="$t1" 'BEGIN {printf "%.1f", b - a}') s"
     [[ "$result" == "0" ]] && pass "no stop timeout / SIGKILL in the unit's journal" || fail "stop escalated to SIGKILL"
-    journalctl -u "$unit" -o cat --no-pager -q | grep -q 'LoxProx Panel stopped.' \
+    grep -q 'LoxProx Panel stopped.' < <(journalctl -u "$unit" -o cat --no-pager -q) \
         && pass "panel logged a clean exit" || fail "no clean-exit line in the journal"
     rm -rf "$d"
 }
@@ -452,7 +452,7 @@ t_logrotate() {
     exec 7>>/var/log/loxprox-gui.log
     echo "before-rotation" >&7
     logrotate -f "$LOXPROX_LOGROTATE_CONF" >/dev/null 2>&1
-    zcat /var/log/loxprox-gui.log.1.gz 2>/dev/null | grep -q before-rotation \
+    grep -q before-rotation < <(zcat /var/log/loxprox-gui.log.1.gz 2>/dev/null) \
         && pass "rotated copy (.1.gz) holds the pre-rotation line" || fail "pre-rotation line not in loxprox-gui.log.1.gz"
     echo "after-rotation" >&7
     exec 7>&-
@@ -1131,7 +1131,7 @@ t_nginx_edge() {
     code=$(edge_code "${X[@]}" https://loxprox.test:1080/ci/unknown/path)
     sleep 1
     [[ "$code" == "200" ]] && pass "UNKNOWN_PATH_MODE=log: unknown path proxied" || fail "unknown (log mode): HTTP $code"
-    docker exec "$EDGE_CTR" sh -c "tail -1 $unknown" | grep -q '"GET /ci/unknown/path HTTP/1.1" 200' \
+    grep -q '"GET /ci/unknown/path HTTP/1.1" 200' < <(docker exec "$EDGE_CTR" sh -c "tail -1 $unknown") \
         && pass "…and written to the unknown log" || fail "unknown path not in the unknown log"
 
     # ── scrub: a token command never reaches a log in clear
@@ -1317,7 +1317,7 @@ t_debian12_host_inner() {
         ok*) pass "unattended-upgrades' matcher: main + security accepted, CrowdSec repo rejected, live security files matched ($out)" ;;
         *)   fail "unattended-upgrades origin check: $out" ;;
     esac
-    out=$(unattended-upgrade --dry-run -d 2>&1 | grep -m1 'Allowed origins are' || true)
+    out=$(unattended-upgrade --dry-run -d 2>&1 | awk '/Allowed origins are/ && !n++' || true)
     # The container's own release (bookworm or trixie), not a hard-coded one.
     local codename
     codename=$(awk -F= '$1 == "VERSION_CODENAME" {gsub(/"/, "", $2); print $2}' /etc/os-release)
@@ -1558,7 +1558,7 @@ t_crowdsec_hubupdate() {
     [[ "$(readlink "/etc/systemd/system/$unit")" == /dev/null ]] \
         && pass "persistent mask: /etc/systemd/system/$unit → /dev/null" || fail "no persistent mask link: $(ls -l "/etc/systemd/system/$unit" 2>&1)"
     systemctl is-active --quiet "$unit" && fail "$unit is still active (scheduled)" || pass "$unit stopped — no longer scheduled"
-    if systemctl is-failed --quiet "$unit" || systemctl --failed --no-legend --plain 2>/dev/null | grep -q "^$unit"; then
+    if systemctl is-failed --quiet "$unit" || grep -q "^$unit" < <(systemctl --failed --no-legend --plain 2>/dev/null); then
         fail "$unit is in failed state after the first mask of an active timer: $(systemctl is-failed "$unit" 2>&1)"
     else
         pass "$unit not failed after first mask of an active timer"
@@ -2085,7 +2085,7 @@ EOF
     cp -a "$acq/setup.nginx.yaml.loxprox-disabled" "$RT_W/disabled.copy" 2>/dev/null
     if cs_configure ban && [[ ! -e "$acq/setup.nginx.yaml" && ! -e "$acq/setup.sshd.yaml" ]] \
             && cmp -s "$RT_W/disabled.copy" "$acq/setup.nginx.yaml.loxprox-disabled" \
-            && ! tail -c +$((logoff + 1)) "$LOG_FILE" | grep -qE 'Disabled .*setup\.|left in place'; then
+            && ! grep -qE 'Disabled .*setup\.|left in place' < <(tail -c +$((logoff + 1)) "$LOG_FILE"); then
         pass "a second deploy run changes nothing (idempotent)"
     else
         fail "second deploy run: acquis.d: $(cd "$acq" && ls | tr '\n' ' '); log: $(tail -c +$((logoff + 1)) "$LOG_FILE" | grep -E 'setup\.' | tr '\n' ' ' | cut -c1-300)"
