@@ -30,7 +30,7 @@ If you used AI to help find a bug: include the actual test output and steps to r
 
 1. Run `bash -n` on any modified shell scripts
 2. Run `bash tests/run-tests.sh` — the portable shell tests plus the Python tests, including the repo-hygiene guard `tests/test_repo_hygiene.py` (the Python part needs `pytest`)
-3. Test on a fresh Debian 12 VM if possible (Raspberry Pi results are welcome, but a Pi is not a tested target)
+3. Test on a fresh Debian 12 or Debian 13 VM if possible (Raspberry Pi results are welcome, but a Pi is not a tested target)
 4. Update `SECURITY.md` if the threat model changes — and `SECURITY.de.md` to match
 5. Keep changes surgical — this project values simplicity over completeness
 

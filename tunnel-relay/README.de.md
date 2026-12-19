@@ -9,13 +9,13 @@ Anschlüsse, bei denen Portweiterleitung unmöglich ist.
 
 | Datei | Zweck |
 |---|---|
-| `install-relay.sh` | One-Shot-Installer für Debian-12-VPS: nftables, frps (gepinnt + SHA256-verifiziert), nginx-TLS-Einstiegspunkt (Let's Encrypt mit ZeroSSL-Fallback), CrowdSec-Perimeter-Durchsetzung (mit einer Ban-Ausnahmeliste `RELAY_WHITELIST_IPS`), Unattended Upgrades. Idempotent — ein erneuter Lauf auf einem Relay, das bereits TLS bedient, lässt die laufende `:443`-Site unangetastet statt sie herunterzustufen. |
+| `install-relay.sh` | One-Shot-Installer für Debian-12-/13-VPS: nftables, frps (gepinnt + SHA256-verifiziert), nginx-TLS-Einstiegspunkt (Let's Encrypt mit ZeroSSL-Fallback), CrowdSec-Perimeter-Durchsetzung (mit einer Ban-Ausnahmeliste `RELAY_WHITELIST_IPS`), Unattended Upgrades. Idempotent — ein erneuter Lauf auf einem Relay, das bereits TLS bedient, lässt die laufende `:443`-Site unangetastet statt sie herunterzustufen. |
 | `relay.conf.example` | Konfigurationsvorlage. Nach `/etc/loxprox-relay/relay.conf` kopieren und die `[REQUIRED]`-Werte ausfüllen. |
 
 ## Schnellstart
 
 ```bash
-# Auf einem frischen Debian-12-VPS (als root):
+# Auf einem frischen Debian-12- oder -13-VPS (als root):
 install -d -m 0750 /etc/loxprox-relay
 cp relay.conf.example /etc/loxprox-relay/relay.conf
 $EDITOR /etc/loxprox-relay/relay.conf     # Domain, E-Mail, Token
