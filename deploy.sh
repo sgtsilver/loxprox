@@ -2,7 +2,7 @@
 # ═══════════════════════════════════════════════════════════════════════════════
 # Loxone Miniserver Gen 1 — Security Gateway Deployment Script
 # ═══════════════════════════════════════════════════════════════════════════════
-# Target: fresh Debian 12 (Bookworm) VM on Proxmox — 1 vCPU / 1 GB RAM minimum,
+# Target: fresh Debian 12 (Bookworm) or Debian 13 (Trixie) VM on Proxmox — 1 vCPU / 1 GB RAM minimum,
 #         2 vCPU / 2 GB recommended, 5 GB disk. VM only — LXC is refused at runtime
 #         (kernel sysctls, auditd, AppArmor enforce, nftables silently no-op in
 #         unprivileged containers). Override with ALLOW_LXC=1 at your own risk.
@@ -249,6 +249,12 @@ LOXPROX_ROOT_AUTH_KEYS="${LOXPROX_ROOT_AUTH_KEYS:-/root/.ssh/authorized_keys}"
 # The CrowdSec package's nightly blanket hub upgrade (masked by
 # _loxprox_mask_package_hubupdate; overridable for tests).
 CROWDSEC_HUBUPDATE_TIMER="${CROWDSEC_HUBUPDATE_TIMER:-crowdsec-hubupdate.timer}"
+# 2026-12 (ADR 0007): the CrowdSec apt source, its keyring and the pin that
+# keeps Debian's own crowdsec packages out (overridable for tests).
+CROWDSEC_APT_LIST="${CROWDSEC_APT_LIST:-/etc/apt/sources.list.d/crowdsec.list}"
+CROWDSEC_APT_KEYRING="${CROWDSEC_APT_KEYRING:-/etc/apt/keyrings/crowdsec-archive-keyring.gpg}"
+CROWDSEC_APT_PIN="${CROWDSEC_APT_PIN:-/etc/apt/preferences.d/loxprox-crowdsec}"
+CROWDSEC_BOUNCER_CONF="${CROWDSEC_BOUNCER_CONF:-$CROWDSEC_DIR/bouncers/crowdsec-firewall-bouncer.yaml}"
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; BLUE='\033[0;34m'; NC='\033[0m'
 
@@ -277,6 +283,25 @@ service_active(){ systemctl is-active --quiet "$1" 2>/dev/null; }
 # enforces this for every shipped pipefail script.
 _loxprox_pkg_installed() {
     [[ "$(dpkg-query -W -f='${Status}' "$1" 2>/dev/null)" == "install ok installed" ]]
+}
+
+# 2026-12 (ADR 0007): "<ID> <VERSION_ID>" from os-release, e.g. "debian 13".
+# Parsed, not sourced: os-release must not set variables in this script.
+_loxprox_os_id() {
+    local f="${LOXPROX_OS_RELEASE:-/etc/os-release}"
+    [[ -r "$f" ]] || { printf 'unknown'; return 0; }
+    awk -F= '
+        $1 == "ID"         { v = $2; gsub(/"/, "", v); id = v }
+        $1 == "VERSION_ID" { v = $2; gsub(/"/, "", v); ver = v }
+        END { printf "%s %s", id, ver }' "$f"
+}
+
+# Supported targets: Debian 12 (bookworm) and Debian 13 (trixie).
+_loxprox_os_supported() {
+    case "$(_loxprox_os_id)" in
+        "debian 12"|"debian 13") return 0 ;;
+    esac
+    return 1
 }
 
 # 2026-10: every apt-get call in this script goes through _loxprox_apt. On
@@ -1352,15 +1377,16 @@ preflight() {
             ;;
     esac
 
-    # Debian 12 check
-    if ! grep -q "bookworm\|12" /etc/os-release 2>/dev/null; then
-        warn "This script targets Debian 12 (Bookworm). Detected OS may differ — continuing."
+    # 2026-12 (ADR 0007): Debian 12 and Debian 13 are supported. The old
+    # check, grep "bookworm\|12", matched any os-release with a "12" in it.
+    if ! _loxprox_os_supported; then
+        warn "This script targets Debian 12 (Bookworm) or Debian 13 (Trixie); detected: '$(_loxprox_os_id)' — continuing."
     fi
 
     # H4: jq is a HARD dependency of the alerting pipeline — discord-alert.sh
     # builds its webhook payload with `jq -n` and gateway-monitor.sh parses
     # `cscli … -o json` with `jq -r`, both under `set -euo pipefail`. jq is not
-    # in Debian 12's base install, and every caller invokes the alert script as
+    # in Debian's base install, and every caller invokes the alert script as
     # `… || true`, so a missing jq makes ALL alerts (including the network
     # watchdog's pre-reboot CRITICAL) die silently at exit 127 while the operator
     # believes alerting is live. Install it up front, before anything can alert.
@@ -1421,7 +1447,7 @@ preflight() {
             error "  • nftables — unprivileged LXC default capability set rejects creating the inet"
             error "    filter table; even when it works, policy lives only in the container's netns."
             error ""
-            error "Fix: re-create the target as a Debian 12 VM (qm create, not pct create on Proxmox)."
+            error "Fix: re-create the target as a Debian 12 or 13 VM (qm create, not pct create on Proxmox)."
             error "Override (NOT recommended for an internet-facing gateway): ALLOW_LXC=1 ./deploy.sh"
             exit 1
         fi
@@ -1590,7 +1616,7 @@ table inet filter {
 
         # SSH — LAN and site-to-site only
         # Note: CIDR notation in anonymous sets requires nftables >= 1.0.6
-        # Debian 12 ships nftables 1.0.6 — this syntax is fully supported.
+        # Debian 12 ships nftables 1.0.6, Debian 13 1.1.3 — both support it.
         tcp dport 22 ip saddr { ${ssh_set} } accept
 
         # Loxone proxy — open to internet (router forwards 1080 here)
@@ -1666,13 +1692,20 @@ EOF
 # Nginx — install
 # ═══════════════════════════════════════════════════════════════════════════════
 
+# 2026-12: new installs get Debian's plain `nginx` package. The generated
+# config uses built-in modules only (ssl, realip, auth_request, limit_req,
+# limit_conn, map, geo), all in Debian 12's and 13's nginx; AppSec runs through
+# auth_request and bans through the firewall bouncer, so nothing needs the
+# lua / perl modules nginx-extras adds. An existing install keeps its
+# nginx-extras: nothing is removed, and the AppArmor profile still allows
+# the modules it loads.
 install_nginx() {
     banner "Installing Nginx"
     if _loxprox_pkg_installed nginx; then
         info "Nginx already installed."
     else
         _loxprox_apt update -q
-        _loxprox_apt install -y nginx nginx-extras
+        _loxprox_apt install -y nginx
     fi
     ok "Nginx installed."
 }
@@ -1699,7 +1732,13 @@ install_nginx() {
 #   v8 (2026-10): TRAP_EXEMPT_IPS — geo $loxprox_trap_exempt; the trap logs
 #                 skip those sources, their cleartext probe gets the 301
 #                 to https://$host:1080 (as before the trap).
-_LOXPROX_SITE_TEMPLATE_VERSION=8
+#   v9 (2026-12): post-quantum hybrid key exchange — the TLS block and the
+#                 :1080 trap carry ssl_ecdh_curve with X25519MLKEM768 first
+#                 where this host's nginx accepts it (OpenSSL >= 3.5, probed
+#                 at deploy time; the result is part of the fingerprint), and
+#                 the real TLS server logs protocol / group / cipher to
+#                 loxprox-tls.log (format loxprox_tls).
+_LOXPROX_SITE_TEMPLATE_VERSION=9
 _LOXPROX_SITE_VERSION_MARKER="# LOXPROX-SITE-TEMPLATE-VERSION:"
 _LOXPROX_SITE_PARAMS_MARKER="# LOXPROX-SITE-PARAMS:"
 
@@ -1743,6 +1782,7 @@ _loxprox_site_params_fingerprint() {
         "$LAN_SUBNET" "${TRUSTED_SOURCES[*]}" "${TRAP_EXEMPT_IPS[*]}" \
         "$UNKNOWN_PATH_MODE" "$REMOTE_ADMIN_PATHS" \
         "$(_loxprox_tls_server_names)" "$(_loxprox_server_tokens_line)" "$(_loxprox_variables_hash_line)" \
+        "$(_loxprox_tls_groups_line)" \
         | sha256sum 2>/dev/null | cut -c1-16) || digest=""
     printf '%s' "$digest"
 }
@@ -1909,6 +1949,9 @@ configure_nginx() {
     # LOXPROX_KEEP_NGINX_SITE=1 freezes a hand-maintained site (and says what
     # that costs); LOXPROX_FORCE_REGEN_NGINX=1 regenerates unconditionally.
     local site_regen=0 site_was_tls=0 site_version="" site_params=""
+    # 2026-12: probe once here, outside the $(…) subshells below, so the
+    # fingerprint and the TLS block read the same cached result.
+    _loxprox_tls_pq_detect
     site_params=$(_loxprox_site_params_fingerprint)
     if [[ ! -f "$NGINX_SITE" ]]; then
         site_regen=1
@@ -2066,6 +2109,14 @@ log_format loxone_scrubbed '\$remote_addr - \$remote_user [\$time_local] '
 # :80 (no TLS) and "" for a TLS client that sent none (a bare-IP connect).
 log_format loxprox_trap_hosts '\$time_iso8601 \$remote_addr host="\$host" sni="\$ssl_server_name" '
                               '"\$request_method \$loxone_log_uri" \$status "\$http_user_agent"';
+# 2026-12 (v9): what each TLS client negotiated on the real :1080 server —
+# protocol, key-exchange group, cipher. Written by the TLS block only, never
+# read by CrowdSec: loxone_scrubbed keeps the combined shape its nginx parser,
+# the panel and the monitor expect. \$ssl_curve is X25519MLKEM768 for the
+# post-quantum hybrid, or its code point 0x11ec where nginx prints a group
+# without an OpenSSL name as hex (nginx 1.26).
+log_format loxprox_tls '\$time_iso8601 \$remote_addr sni="\$ssl_server_name" '
+                       '\$ssl_protocol \$ssl_curve \$ssl_cipher';
 
 # ── 2026-10 breach hardening: path classes and per-endpoint limits ──────────
 # Trusted sources: loopback, LAN_SUBNET, TRUSTED_SOURCES. They are never
@@ -2338,30 +2389,48 @@ EOF
 # CrowdSec AppSec — nginx integration (runs AFTER CrowdSec bouncer is registered)
 # ═══════════════════════════════════════════════════════════════════════════════
 
+# 2026-12: the firewall bouncer's API key, which the AppSec include reuses.
+# Debian's bouncer package (installed by earlier releases) wrote it to the
+# .local override; packagecloud's crowdsec-firewall-bouncer-nftables writes
+# it into the main yaml in place of the ${API_KEY} placeholder. The .local
+# value wins, as it does for the bouncer itself; a placeholder is no key.
+_loxprox_bouncer_api_key() {
+    local f key
+    for f in "$CROWDSEC_BOUNCER_CONF.local" "$CROWDSEC_BOUNCER_CONF"; do
+        [[ -r "$f" ]] || continue
+        key=$(awk '$1 == "api_key:" { v = $2; gsub(/["\047]/, "", v); print v; exit }' "$f" 2>/dev/null) || key=""
+        case "$key" in
+            ""|'${API_KEY}'|'<API_KEY>') continue ;;
+        esac
+        printf '%s' "$key"
+        return 0
+    done
+    return 1
+}
+
 configure_appsec_nginx() {
     [[ "$ENABLE_APPSEC" == "true" ]] || return 0
 
     banner "CrowdSec AppSec — Nginx Integration"
 
     local bouncer_key=""
-    local bouncer_local="/etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml.local"
+    local bouncer_local="$CROWDSEC_BOUNCER_CONF.local"
 
-    # Wait for bouncer registration to complete (key written to .local file)
+    # Wait for the bouncer registration to complete (key in the .local
+    # override or the main yaml, see _loxprox_bouncer_api_key).
     local retries=0
     while [[ $retries -lt 30 ]]; do
-        if [[ -f "$bouncer_local" ]]; then
-            bouncer_key=$(awk '/^api_key:/ {print $2}' "$bouncer_local" 2>/dev/null)
-            [[ -n "$bouncer_key" ]] && break
-        fi
+        bouncer_key=$(_loxprox_bouncer_api_key) || bouncer_key=""
+        [[ -n "$bouncer_key" ]] && break
         info "Waiting for bouncer API key..."
         sleep 2
         retries=$((retries + 1))  # H4: ((retries++)) returns 1 when retries=0 → set -e aborts on bash>=4.1
     done
 
     if [[ -z "$bouncer_key" ]]; then
-        error "No bouncer API key in $bouncer_local after ${retries} attempts (~60s)."
+        error "No bouncer API key in $bouncer_local or $CROWDSEC_BOUNCER_CONF after ${retries} attempts (~60s)."
         error "The AppSec WAF cannot be wired up without it."
-        _loxprox_appsec_degrade "bouncer API key never appeared in $bouncer_local"
+        _loxprox_appsec_degrade "bouncer API key never appeared in $bouncer_local or $CROWDSEC_BOUNCER_CONF"
         return 1
     fi
 
@@ -2489,6 +2558,72 @@ _LOXPROX_TRAP_END_MARKER="# LOXPROX-TRAP-END"
 # F6: ECDHE-only, so a TLS 1.2 client cannot negotiate a non-forward-secret
 # (RSA key-exchange) suite. Shared by the real server and the trap.
 _LOXPROX_TLS_CIPHERS="ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305"
+
+# 2026-12 (template v9, ADR 0007): key-exchange groups on :1080. Two tuples
+# in OpenSSL 3.5's group-list syntax: the post-quantum hybrid
+# X25519MLKEM768 is preferred over everything else (a client that supports
+# it but sent another key share gets a HelloRetryRequest for it); the
+# classical groups follow for every other client. No finite-field groups.
+# OpenSSL 3.0 (Debian 12) knows neither the hybrid nor the "/" syntax, and
+# an unknown group makes `nginx -t` fail — setup_tls would then revert :1080
+# to plain HTTP. So the line is written only where _loxprox_tls_pq_detect
+# saw this host's nginx accept it; otherwise nothing is written and OpenSSL's
+# defaults apply, as before.
+# Both :1080 servers carry it: the trap is the default_server, and OpenSSL
+# reads the groups from the SSL context the handshake starts in (the default
+# server's). The SNI switch to the real server does not change them.
+_LOXPROX_TLS_GROUPS="X25519MLKEM768 / X25519:prime256v1:secp384r1"
+# "" = not probed yet, 1 = the group line works here, 0 = it does not.
+_LOXPROX_TLS_PQ_OK=""
+
+# Probe: a throwaway config with exactly the group line, checked by this
+# host's nginx (the OpenSSL nginx is linked against is what counts, not the
+# openssl CLI). ssl_reject_handshake gives the server an SSL context without
+# a certificate, so ssl_ecdh_curve is applied and validated. The file lives
+# in nginx's own config directory: the AppArmor profile lets nginx read
+# /etc/nginx/** only, and an enforced profile would fail the probe anywhere
+# else.
+_loxprox_tls_pq_probe() {
+    command -v nginx >/dev/null 2>&1 || return 1
+    local dir probe rc=1
+    dir=$(dirname "$NGINX_MAIN_CONF")
+    [[ -d "$dir" ]] || return 1
+    probe="$dir/.loxprox-tls-probe.$$.conf"
+    cat > "$probe" <<EOF || { rm -f "$probe"; return 1; }
+# LoxProx — temporary TLS group probe (deploy.sh); removed right after use.
+error_log stderr;
+events {}
+http {
+    access_log off;
+    server {
+        listen 127.0.0.1:9 ssl;
+        ssl_reject_handshake on;
+        ssl_ecdh_curve "${_LOXPROX_TLS_GROUPS}";
+    }
+}
+EOF
+    nginx -t -q -c "$probe" >/dev/null 2>&1 && rc=0
+    rm -f "$probe"
+    return "$rc"
+}
+
+# Runs the probe once per deploy (call it outside $(…): the result is cached
+# in _LOXPROX_TLS_PQ_OK, which a subshell would not keep).
+_loxprox_tls_pq_detect() {
+    [[ -n "$_LOXPROX_TLS_PQ_OK" ]] && return 0
+    if _loxprox_tls_pq_probe; then
+        _LOXPROX_TLS_PQ_OK=1
+    else
+        _LOXPROX_TLS_PQ_OK=0
+    fi
+}
+
+# The ssl_ecdh_curve line both :1080 servers carry, or nothing.
+_loxprox_tls_groups_line() {
+    [[ -n "$_LOXPROX_TLS_PQ_OK" ]] || _loxprox_tls_pq_detect
+    [[ "$_LOXPROX_TLS_PQ_OK" == "1" ]] || return 0
+    printf 'ssl_ecdh_curve      "%s";' "$_LOXPROX_TLS_GROUPS"
+}
 
 _loxprox_install_acme_sh() {
     if [[ -x "$ACME_HOME/acme.sh" ]]; then
@@ -2751,12 +2886,15 @@ _loxprox_site_enable_tls() {
     # replacement semantics (\n expansion, \+ support). awk handles inserted
     # newlines uniformly. The match captures the per-line indent so the
     # inserted directives align with the original `listen` indentation.
-    local tmp
+    local tmp groups_line
+    _loxprox_tls_pq_detect
+    groups_line=$(_loxprox_tls_groups_line)
     tmp=$(mktemp -t loxprox-site.XXXXXX) || return 1
     awk -v tls_begin="$_LOXPROX_TLS_BEGIN_MARKER" \
         -v tls_end="$_LOXPROX_TLS_END_MARKER" \
         -v tls_dir="$LOXPROX_TLS_DIR" \
         -v ciphers="$_LOXPROX_TLS_CIPHERS" \
+        -v groups_line="$groups_line" \
         -v names="$names" \
         -v names_marker="$_LOXPROX_TLS_NAMES_MARKER" '
         # The real server answers for the gateway names only; everything else
@@ -2781,6 +2919,9 @@ _loxprox_site_enable_tls() {
             # negotiate a non-forward-secret (RSA key-exchange) suite. TLS 1.3
             # suites are all AEAD+PFS by default and unaffected by ssl_ciphers.
             printf "%s    ssl_ciphers         %s;\n", indent, ciphers
+            # 2026-12 (v9): key-exchange groups with the post-quantum hybrid
+            # first, only where the probe passed (see _LOXPROX_TLS_GROUPS).
+            if (groups_line != "") printf "%s    %s\n", indent, groups_line
             printf "%s    ssl_prefer_server_ciphers off;\n", indent
             printf "%s    ssl_session_cache   shared:loxprox_ssl:10m;\n", indent
             printf "%s    ssl_session_timeout 1d;\n", indent
@@ -2792,6 +2933,9 @@ _loxprox_site_enable_tls() {
             # resumption via ssl_session_cache above stays forward-secret.
             printf "%s    ssl_session_tickets off;\n", indent
             printf "%s    add_header          Strict-Transport-Security \"max-age=31536000\" always;\n", indent
+            # 2026-12 (v9): protocol, key-exchange group and cipher of every
+            # request on the real names (format loxprox_tls, not for CrowdSec).
+            printf "%s    access_log          /var/log/nginx/loxprox-tls.log loxprox_tls;\n", indent
             # v1.5.0 — plain-HTTP-to-HTTPS-port grace: nginx returns 400 ("The
             # plain HTTP request was sent to HTTPS port") when a client speaks
             # cleartext to a `listen 1080 ssl` socket. CrowdSec'\''s
@@ -2860,6 +3004,11 @@ _loxprox_ensure_trap_cert() {
 # disclose it to a third party that only ever asked for the bare IP. A
 # redirect back to the bare IP lands in the trap again (444, not logged).
 _loxprox_trap_servers_block() {
+    # 2026-12 (v9): the :1080 trap is the default_server, so its groups are
+    # the ones every :1080 handshake negotiates — same line as the TLS block.
+    local groups_line=""
+    groups_line=$(_loxprox_tls_groups_line)
+    [[ -n "$groups_line" ]] && groups_line=$'\n    '"$groups_line"
     cat <<EOF
 ${_LOXPROX_TRAP_BEGIN_MARKER}
 # 2026-10 Host/SNI gate — generated by deploy.sh together with the TLS block.
@@ -2869,7 +3018,7 @@ server {
     ssl_certificate     ${LOXPROX_TLS_DIR}/trap-fullchain.pem;
     ssl_certificate_key ${LOXPROX_TLS_DIR}/trap-privkey.pem;
     ssl_protocols       TLSv1.3 TLSv1.2;
-    ssl_ciphers         ${_LOXPROX_TLS_CIPHERS};
+    ssl_ciphers         ${_LOXPROX_TLS_CIPHERS};${groups_line}
     ssl_session_tickets off;
     access_log /var/log/nginx/loxprox-trap.log loxone_scrubbed if=\$loxprox_trap_server_logged;
     access_log /var/log/nginx/loxprox-trap-hosts.log loxprox_trap_hosts if=\$loxprox_trap_server_logged;
@@ -3138,7 +3287,7 @@ _loxprox_tunnel_validate_config() {
 
 _loxprox_frp_arch() {
     # frp release naming: linux_amd64 / linux_arm64. Matches the project's
-    # supported hardware floor (Debian 12 amd64 VMs, Pi 3+ on 64-bit OS).
+    # supported hardware floor (Debian 12 / 13 amd64 VMs, Pi 3+ on 64-bit OS).
     local deb_arch
     deb_arch=$(dpkg --print-architecture 2>/dev/null || uname -m)
     case "$deb_arch" in
@@ -3621,16 +3770,112 @@ setup_apparmor() {
 # CrowdSec — install
 # ═══════════════════════════════════════════════════════════════════════════════
 
+# 2026-12 (ADR 0007): packagecloud's distro-agnostic suite. CrowdSec builds
+# one set of packages for every Debian release and publishes it under
+# "any any"; packagecloud has no trixie suite (404), and its bookworm suite
+# carries the same packages. One line for Debian 12 and 13 alike.
+_loxprox_crowdsec_repo_line() {
+    printf 'deb [signed-by=%s] https://packagecloud.io/crowdsec/crowdsec/any any main' "$CROWDSEC_APT_KEYRING"
+}
+
+# An install from an earlier release carries the "debian bookworm" line this
+# script wrote then. Same repository, same key, same packages — moved to
+# "any" so the host keeps its CrowdSec source through a Debian 13 upgrade.
+# Any other content is the operator's and is left alone.
+_loxprox_crowdsec_repo_migrate() {
+    local want old current
+    want=$(_loxprox_crowdsec_repo_line)
+    old="deb [signed-by=${CROWDSEC_APT_KEYRING}] https://packagecloud.io/crowdsec/crowdsec/debian bookworm main"
+    [[ -f "$CROWDSEC_APT_LIST" ]] || return 0
+    current=$(cat "$CROWDSEC_APT_LIST")
+    [[ "$current" == "$want" ]] && return 0
+    if [[ "$current" == "$old" ]]; then
+        backup_file "$CROWDSEC_APT_LIST"
+        printf '%s\n' "$want" > "$CROWDSEC_APT_LIST"
+        info "CrowdSec repository: packagecloud suite 'debian bookworm' → 'any any' (serves Debian 12 and 13)."
+        _loxprox_apt update -q >/dev/null || warn "apt-get update failed after the CrowdSec repository change — the next deploy retries."
+    else
+        warn "$CROWDSEC_APT_LIST is not the line deploy.sh writes — left as it is."
+        warn "  Expected: $want"
+    fi
+}
+
+# Debian ships its own crowdsec (1.4.6, no AppSec component) and
+# crowdsec-firewall-bouncer (0.0.25). apt must never take either from Debian —
+# not even when packagecloud is unreachable during an install, which would
+# otherwise fall back to them silently. Pin priority -1 = never install.
+_loxprox_crowdsec_write_pin() {
+    mkdir -p "$(dirname "$CROWDSEC_APT_PIN")"
+    cat > "$CROWDSEC_APT_PIN" <<'EOF'
+# LoxProx (deploy.sh): CrowdSec and its firewall bouncer come from the
+# packagecloud repository only (crowdsec, crowdsec-firewall-bouncer-nftables).
+# Debian's own crowdsec lacks the AppSec component LoxProx uses, and Debian's
+# crowdsec-firewall-bouncer is the package earlier LoxProx releases installed
+# by mistake. Priority -1: apt never installs or upgrades them from Debian.
+Package: crowdsec crowdsec-firewall-bouncer
+Pin: release o=Debian
+Pin-Priority: -1
+EOF
+    chmod 0644 "$CROWDSEC_APT_PIN"
+}
+
+# 2026-12: the firewall bouncer comes from packagecloud as
+# crowdsec-firewall-bouncer-nftables. packagecloud has no package named
+# crowdsec-firewall-bouncer, so the earlier `apt-get install
+# crowdsec-firewall-bouncer` installed Debian's 0.0.25 instead.
+#
+# Moving an install off Debian's package keeps its bouncer registration.
+# Debian's postinst registered the bouncer with cscli and wrote the key to
+# crowdsec-firewall-bouncer.yaml.local, a file neither package owns; the
+# packagecloud package (Replaces: crowdsec-firewall-bouncer) takes over the
+# binary and the main yaml, its postinst sees the key in the merged config
+# and registers nothing new. --force-confold: a main yaml the operator edited
+# is kept instead of stopping at dpkg's conffile prompt. Debian's package is
+# then removed — removed, never purged: its purge deletes the .local file and
+# deletes the bouncer from CrowdSec. Left installed, its next Debian update
+# would try to overwrite the packagecloud binary and fail.
+_loxprox_install_firewall_bouncer() {
+    if _loxprox_pkg_installed crowdsec-firewall-bouncer-nftables; then
+        info "crowdsec-firewall-bouncer-nftables already installed."
+    elif _loxprox_pkg_installed crowdsec-firewall-bouncer-iptables; then
+        warn "crowdsec-firewall-bouncer-iptables is installed — LoxProx expects the nftables variant. Left as it is."
+        return 0
+    else
+        local had_debian=0
+        if _loxprox_pkg_installed crowdsec-firewall-bouncer; then
+            had_debian=1
+            info "Replacing Debian's crowdsec-firewall-bouncer with packagecloud's crowdsec-firewall-bouncer-nftables (the API key in $CROWDSEC_BOUNCER_CONF.local is kept)."
+        fi
+        if ! _loxprox_apt install -y -o Dpkg::Options::=--force-confold crowdsec-firewall-bouncer-nftables; then
+            error "Could not install crowdsec-firewall-bouncer-nftables from the CrowdSec repository."
+            return 1
+        fi
+        if (( had_debian )); then
+            _loxprox_apt remove -y crowdsec-firewall-bouncer \
+                || warn "Could not remove Debian's crowdsec-firewall-bouncer — remove it by hand (apt-get remove, NOT purge)."
+        fi
+    fi
+    # Debian's package still installed next to the packagecloud one (an
+    # earlier run whose removal failed): remove it now, same reasons as above.
+    if _loxprox_pkg_installed crowdsec-firewall-bouncer-nftables && _loxprox_pkg_installed crowdsec-firewall-bouncer; then
+        _loxprox_apt remove -y crowdsec-firewall-bouncer \
+            || warn "Could not remove Debian's crowdsec-firewall-bouncer — remove it by hand (apt-get remove, NOT purge)."
+    fi
+    return 0
+}
+
 install_crowdsec() {
     banner "Installing CrowdSec"
 
     command -v curl &>/dev/null || _loxprox_apt install -y curl
     command -v gpg &>/dev/null || _loxprox_apt install -y gnupg
 
+    _loxprox_crowdsec_write_pin
+
     if ! command -v cscli &>/dev/null; then
         info "Adding CrowdSec repository (GPG-pinned, no curl|bash)..."
 
-        local keyring="/etc/apt/keyrings/crowdsec-archive-keyring.gpg"
+        local keyring="$CROWDSEC_APT_KEYRING"
         local tmp_key
         tmp_key=$(mktemp)
         # Download key to temp file first — eliminates pipe-to-shell vector
@@ -3654,17 +3899,16 @@ install_crowdsec() {
         gpg --dearmor < "$tmp_key" > "$keyring"
         rm -f "$tmp_key"
 
-        echo "deb [signed-by=${keyring}] https://packagecloud.io/crowdsec/crowdsec/debian bookworm main" \
-            > /etc/apt/sources.list.d/crowdsec.list
+        mkdir -p "$(dirname "$CROWDSEC_APT_LIST")"
+        printf '%s\n' "$(_loxprox_crowdsec_repo_line)" > "$CROWDSEC_APT_LIST"
         _loxprox_apt update -q
         _loxprox_apt install -y crowdsec
     else
         info "CrowdSec already installed."
+        _loxprox_crowdsec_repo_migrate
     fi
 
-    # Substring match over the whole package list, as before: it also has to
-    # see the -nftables / -iptables variants of the bouncer package.
-    grep -q "crowdsec-firewall-bouncer" <<<"$(dpkg -l 2>/dev/null)" || _loxprox_apt install -y crowdsec-firewall-bouncer
+    _loxprox_install_firewall_bouncer || exit 1
     ok "CrowdSec and firewall bouncer installed."
 }
 
@@ -3813,7 +4057,7 @@ labels:
   type: nginx
 EOF
 
-    # SSH acquisition: sshd's journal. Debian 12 installs no syslog daemon by
+    # SSH acquisition: sshd's journal. Debian 12 and 13 install no syslog daemon by
     # default, so /var/log/auth.log (read here until 2026-10-21) does not exist
     # there — production's SSH events reached CrowdSec only through cscli
     # setup's setup.sshd.yaml, which reads the same journal unit. One source:
@@ -3821,8 +4065,9 @@ EOF
     # reading auth.log as well would count every sshd line twice.
     backup_file "$CROWDSEC_SSH_ACQUIS"
     cat > "$CROWDSEC_SSH_ACQUIS" <<EOF
-# SSH acquisition (generated by deploy.sh): sshd's journal. Debian 12 has no
-# sshd-session split — every sshd process logs under ssh.service.
+# SSH acquisition (generated by deploy.sh): sshd's journal. One unit on
+# Debian 12 and 13: Debian 13's per-connection sshd-session processes log
+# under ssh.service as well (crowdsecurity/sshd-logs reads both names).
 source: journalctl
 journalctl_filter:
   - _SYSTEMD_UNIT=ssh.service
@@ -4842,7 +5087,8 @@ setup_logrotate() {
     endscript
 }
 /var/log/nginx/loxone-error.log
-/var/log/nginx/appsec-detections.log {
+/var/log/nginx/appsec-detections.log
+/var/log/nginx/loxprox-tls.log {
     daily
     missingok
     rotate 14
@@ -5814,7 +6060,7 @@ rollback() {
 summary() {
     banner "Deployment Summary"
     cat <<EOF
-Platform:           Debian 12 (Bookworm) VM
+Platform:           $(_loxprox_os_id) VM (supported: Debian 12, Debian 13)
 Loxone backend:     ${LOXONE_IP}:${LOXONE_PORT}
 Gateway IP:         ${GATEWAY_IP}
 Rate limit:         ${RATE_LIMIT_REQ_PER_SEC} req/s (burst ${RATE_LIMIT_BURST}), ${RATE_LIMIT_CONN_PER_IP} conn/IP
@@ -6151,7 +6397,7 @@ main() {
         exit $?
     fi
 
-    banner "LoxProx — Debian 12 VM Deploy"
+    banner "LoxProx — Debian 12 / 13 VM Deploy"
     info "Log: $LOG_FILE"
 
     # Load per-host configuration. Refuse to use silent placeholder defaults —

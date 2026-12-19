@@ -10,7 +10,7 @@ LOXONE_IP="<LOXONE_IP>"    # Loxone Miniserver LAN IP
 
 echo "[+] Installing Nginx..."
 apt-get update
-apt-get install -y nginx nginx-extras
+apt-get install -y nginx
 
 echo "[+] Deploying Nginx config for Loxone proxy..."
 cat > /etc/nginx/sites-available/loxone <<'EOF'
@@ -151,7 +151,9 @@ fi
 
 gpg --dearmor < "$TMP_KEY" > "$KEYRING"
 rm -f "$TMP_KEY"
-echo "deb [signed-by=${KEYRING}] https://packagecloud.io/crowdsec/crowdsec/debian bookworm main" \
+# packagecloud's distro-agnostic suite (2026-12): there is no trixie suite,
+# and the bookworm suite carries the same packages — one line for Debian 12 and 13.
+echo "deb [signed-by=${KEYRING}] https://packagecloud.io/crowdsec/crowdsec/any any main" \
     > /etc/apt/sources.list.d/crowdsec.list
 apt-get update -q
 apt-get install -y crowdsec

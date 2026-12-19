@@ -2,7 +2,7 @@
 # ═══════════════════════════════════════════════════════════════════════════════
 # LoxProx — Relay VPS Installer (v2.0 tunnel, server side)
 # ═══════════════════════════════════════════════════════════════════════════════
-# Target: fresh Debian 12 (Bookworm) VPS with a public IPv4 — the smallest
+# Target: fresh Debian 12 (Bookworm) or 13 (Trixie) VPS with a public IPv4 — the smallest
 #         instance of any EU provider is plenty (1 vCPU / 1 GB RAM).
 #
 # What this box becomes: the public entry point for zero-open-ports remote
@@ -190,13 +190,26 @@ validate_config() {
     (( fail == 0 )) || exit 1
 }
 
+# "<ID> <VERSION_ID>" from os-release, e.g. "debian 13" — parsed, not sourced.
+relay_os_id() {
+    local f="${LOXPROX_OS_RELEASE:-/etc/os-release}"
+    [[ -r "$f" ]] || { printf 'unknown'; return 0; }
+    awk -F= '
+        $1 == "ID"         { v = $2; gsub(/"/, "", v); id = v }
+        $1 == "VERSION_ID" { v = $2; gsub(/"/, "", v); ver = v }
+        END { printf "%s %s", id, ver }' "$f"
+}
+
 preflight() {
     banner "Preflight"
     check_root
-    if ! grep -q "^ID=debian" /etc/os-release 2>/dev/null || \
-       ! grep -q "^VERSION_ID=\"12\"" /etc/os-release 2>/dev/null; then
-        warn "This installer targets Debian 12 (Bookworm). Proceeding anyway — YMMV."
-    fi
+    # 2026-12 (docs/adr/0007): Debian 12 and Debian 13 are supported.
+    local os_id
+    os_id=$(relay_os_id)
+    case "$os_id" in
+        "debian 12"|"debian 13") ;;
+        *) warn "This installer targets Debian 12 (Bookworm) or Debian 13 (Trixie); detected: '$os_id'. Proceeding anyway — YMMV." ;;
+    esac
     apt-get update -q
     # jq: cscli JSON parsing + parity with the gateway's alerting tooling.
     apt-get install -y curl gnupg nginx nftables unattended-upgrades socat jq >/dev/null
@@ -1051,6 +1064,24 @@ setup_crowdsec() {
     }
     banner "CrowdSec (perimeter IDS + enforcement)"
 
+    # 2026-12 (docs/adr/0007): CrowdSec comes from packagecloud only. Debian's
+    # own crowdsec (no AppSec) and crowdsec-firewall-bouncer are pinned out,
+    # so apt cannot fall back to them when packagecloud is unreachable.
+    mkdir -p /etc/apt/preferences.d
+    cat > /etc/apt/preferences.d/loxprox-crowdsec <<'EOF'
+# LoxProx (install-relay.sh): CrowdSec and its firewall bouncer come from the
+# packagecloud repository only (crowdsec, crowdsec-firewall-bouncer-nftables).
+# Priority -1: apt never installs or upgrades Debian's packages of these names.
+Package: crowdsec crowdsec-firewall-bouncer
+Pin: release o=Debian
+Pin-Priority: -1
+EOF
+
+    # packagecloud's distro-agnostic suite: there is no trixie suite, and the
+    # bookworm suite carries the same packages. One line for Debian 12 and 13.
+    local repo_line="deb [signed-by=/etc/apt/keyrings/crowdsec-archive-keyring.gpg] https://packagecloud.io/crowdsec/crowdsec/any any main"
+    local old_line="deb [signed-by=/etc/apt/keyrings/crowdsec-archive-keyring.gpg] https://packagecloud.io/crowdsec/crowdsec/debian bookworm main"
+
     if ! command -v cscli &>/dev/null; then
         info "Adding CrowdSec repository (GPG-pinned, no curl|bash)..."
         local keyring="/etc/apt/keyrings/crowdsec-archive-keyring.gpg"
@@ -1070,16 +1101,36 @@ setup_crowdsec() {
         mkdir -p /etc/apt/keyrings
         gpg --dearmor < "$tmp_key" > "$keyring"
         rm -f "$tmp_key"
-        echo "deb [signed-by=${keyring}] https://packagecloud.io/crowdsec/crowdsec/debian bookworm main" \
-            > /etc/apt/sources.list.d/crowdsec.list
+        printf '%s\n' "$repo_line" > /etc/apt/sources.list.d/crowdsec.list
         apt-get update -q
         apt-get install -y crowdsec
     else
         info "CrowdSec already installed."
+        # An earlier install's "debian bookworm" line moves to "any" (same
+        # repository and key); anything else is the operator's.
+        if [[ -f /etc/apt/sources.list.d/crowdsec.list && "$(cat /etc/apt/sources.list.d/crowdsec.list)" == "$old_line" ]]; then
+            printf '%s\n' "$repo_line" > /etc/apt/sources.list.d/crowdsec.list
+            apt-get update -q || warn "apt-get update failed after the CrowdSec repository change."
+        fi
     fi
-    # Captured, then matched (pipefail-safe); substring match as before, so the
-    # -nftables / -iptables variants of the bouncer package count too.
-    grep -q "crowdsec-firewall-bouncer" <<<"$(dpkg -l 2>/dev/null)" || apt-get install -y crowdsec-firewall-bouncer
+    # 2026-12: packagecloud's bouncer package is crowdsec-firewall-bouncer-nftables;
+    # it has no package named crowdsec-firewall-bouncer, so the earlier
+    # install line got Debian's 0.0.25. An install that has Debian's keeps its
+    # registration: the API key lives in crowdsec-firewall-bouncer.yaml.local,
+    # which neither package owns, and the packagecloud package (Replaces:
+    # crowdsec-firewall-bouncer) registers nothing new while that key is set.
+    # Debian's package is then removed — never purged: purge deletes the
+    # .local file and the bouncer's registration.
+    # An operator-chosen -iptables variant stays (the two conflict).
+    if [[ "$(dpkg-query -W -f='${Status}' crowdsec-firewall-bouncer-nftables 2>/dev/null)" != "install ok installed" \
+       && "$(dpkg-query -W -f='${Status}' crowdsec-firewall-bouncer-iptables 2>/dev/null)" != "install ok installed" ]]; then
+        apt-get install -y -o Dpkg::Options::=--force-confold crowdsec-firewall-bouncer-nftables
+    fi
+    if [[ "$(dpkg-query -W -f='${Status}' crowdsec-firewall-bouncer-nftables 2>/dev/null)" == "install ok installed" \
+       && "$(dpkg-query -W -f='${Status}' crowdsec-firewall-bouncer 2>/dev/null)" == "install ok installed" ]]; then
+        apt-get remove -y crowdsec-firewall-bouncer \
+            || warn "Could not remove Debian's crowdsec-firewall-bouncer — remove it by hand (apt-get remove, NOT purge)."
+    fi
 
     mkdir -p /etc/crowdsec/acquis.d
     cat > "$CROWDSEC_NGINX_ACQUIS" <<EOF

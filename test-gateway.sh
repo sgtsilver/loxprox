@@ -789,6 +789,52 @@ test_tunnel() {
 
 # ── TLS Tests (v2.0.1, only when ENABLE_TLS=true) ───────────────────────────
 
+# 0 when an "openssl version" number ($1, e.g. 3.5.1) is 3.5 or newer — the
+# first OpenSSL with the X25519MLKEM768 hybrid group.
+_openssl_has_mlkem() {
+    [[ "$1" =~ ^([0-9]+)\.([0-9]+) ]] || return 1
+    (( BASH_REMATCH[1] > 3 || (BASH_REMATCH[1] == 3 && BASH_REMATCH[2] >= 5) ))
+}
+
+# 2026-12 (template v9, ADR 0007): post-quantum hybrid key exchange on :1080.
+# deploy.sh writes the ssl_ecdh_curve line into both :1080 servers only where
+# nginx's OpenSSL accepts it (3.5+, Debian 13); on OpenSSL 3.0 (Debian 12)
+# the line is absent and this check is skipped. The handshake test needs an
+# openssl client that speaks the group itself — on the gateway the CLI and
+# nginx use the same libssl. $1 = the site file.
+_tls_pq_check() {
+    local site="$1" ossl lines domain out
+    ossl=$(openssl version 2>/dev/null | awk '{print $2}')
+    lines=$(grep -c 'ssl_ecdh_curve[[:space:]].*"X25519MLKEM768' "$site" 2>/dev/null) || lines=0
+    if ! _openssl_has_mlkem "$ossl"; then
+        if [[ "$lines" == "0" ]]; then
+            warn "OpenSSL ${ossl:-?} (< 3.5): no post-quantum hybrid group — :1080 keeps OpenSSL's default groups (expected on Debian 12)"
+        else
+            warn "site carries the X25519MLKEM768 group line, but this host's openssl ${ossl:-?} cannot test it — skipped"
+        fi
+        return 0
+    fi
+    if [[ "$lines" == "2" ]]; then
+        pass "both :1080 servers (trap default + real) prefer X25519MLKEM768 (OpenSSL $ossl)"
+    else
+        fail "OpenSSL $ossl supports X25519MLKEM768, but $lines of the 2 :1080 servers carry the group line — re-run deploy.sh"
+        return 0
+    fi
+    domain=$(_gateway_domain)
+    if [[ -z "$domain" ]]; then
+        warn "TLS_DOMAIN unknown — X25519MLKEM768 handshake check skipped"
+        return 0
+    fi
+    # Only the hybrid offered: the handshake succeeds only if :1080 negotiates it.
+    out=$(timeout 15 openssl s_client -connect 127.0.0.1:1080 -servername "$domain" \
+            -groups X25519MLKEM768 </dev/null 2>&1) || true
+    if grep -qE '(Negotiated TLS1\.3 group|(Server|Peer) Temp Key): X25519MLKEM768' <<<"$out"; then
+        pass "TLS handshake to $domain:1080 negotiates X25519MLKEM768 (post-quantum hybrid)"
+    else
+        fail "TLS handshake offering only X25519MLKEM768 failed or negotiated another group: $(grep -m1 -E 'group:|Temp Key:|alert|error' <<<"$out" || echo 'no handshake')"
+    fi
+}
+
 test_tls() {
     # ENABLE_TLS is read from deploy.conf (config.env carries it only since
     # 2026-10) — the old config.env read was always empty, so this whole
@@ -834,6 +880,7 @@ test_tls() {
         [[ -s /etc/loxprox/tls/trap-fullchain.pem && -s /etc/loxprox/tls/trap-privkey.pem ]] \
             && pass "trap certificate present (/etc/loxprox/tls/trap-fullchain.pem)" \
             || fail "trap certificate missing (/etc/loxprox/tls/trap-*.pem)"
+        _tls_pq_check "$nginx_site"
     else
         fail "nginx site file missing ($nginx_site)"
     fi
@@ -1161,7 +1208,8 @@ must = {
 for name, o in must.items():
     if not uu.is_allowed_origin(o, allowed):
         problems.append("synthetic " + name)
-crowdsec = origin(origin="packagecloud.io/crowdsec/crowdsec", archive=cn, codename=cn, label="crowdsec", site="packagecloud.io")
+# 2026-12: deploy.sh's CrowdSec source is packagecloud's "any any" suite.
+crowdsec = origin(origin="packagecloud.io/crowdsec/crowdsec", archive="any", codename="any", label="crowdsec", site="packagecloud.io")
 if uu.is_allowed_origin(crowdsec, allowed):
     problems.append("crowdsec repository allowed")
 if uu.match_whitelist_string("o=Debian,a=" + cn + "-security", must["security"]):
