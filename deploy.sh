@@ -3776,14 +3776,14 @@ setup_gui() {
 # are now installed whenever one is missing, and the loaded mode is read
 # back from the kernel instead of being assumed.
 _loxprox_apparmor_tools() {
-    local -a need=()
-    _loxprox_pkg_installed apparmor || need+=(apparmor)
+    local -a aa_pkgs=()
+    _loxprox_pkg_installed apparmor || aa_pkgs+=(apparmor)
     if ! command -v aa-complain >/dev/null 2>&1 || ! command -v aa-enforce >/dev/null 2>&1; then
-        need+=(apparmor-utils)
+        aa_pkgs+=(apparmor-utils)
     fi
-    (( ${#need[@]} )) || return 0
-    info "AppArmor: installing ${need[*]}."
-    _loxprox_apt install -y "${need[@]}"
+    (( ${#aa_pkgs[@]} )) || return 0
+    info "AppArmor: installing ${aa_pkgs[*]}."
+    _loxprox_apt install -y "${aa_pkgs[@]}"
 }
 
 # Mode the kernel has loaded for profile $1 ("complain", "enforce", …),

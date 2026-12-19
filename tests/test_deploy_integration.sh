@@ -309,9 +309,9 @@ test_gpg_isolated_home() {
         && fail "empty file accepted as a key" || pass "empty file rejected"
     (unset GNUPGHOME; HOME="$d/home" _loxprox_gpg_isolated --dearmor < "$key" > "$d/keyring.gpg") \
         && [[ -s "$d/keyring.gpg" ]] && pass "dearmor into the apt keyring works in the throwaway home" || fail "dearmor failed"
-    [[ ! -e "$d/home/.gnupg" ]] && pass "the operator's ~/.gnupg is neither read nor created" || fail "~/.gnupg was created"
+    [[ ! -e "$d/home/.gnupg" ]] && pass "the operator's \$HOME/.gnupg is neither read nor created" || fail "\$HOME/.gnupg was created"
     # No throwaway homes left behind.
-    out=$(find "${TMPDIR:-/tmp}" -maxdepth 1 -newer "$key" -type d -name 'tmp.*' 2>/dev/null) || true
+    out=$(find "${TMPDIR:-/tmp}" -maxdepth 1 -newer "$key" -type d -name 'tmp.*' ! -path "$d" 2>/dev/null) || true
     [[ -z "$out" ]] && pass "throwaway GNUPGHOMEs removed" || fail "left behind: $out"
     rm -rf "$d"
 }
@@ -333,6 +333,7 @@ test_apparmor_utils_missing() {
 
     # The package step: utils missing → apparmor-utils installed (only it).
     (
+        # shellcheck disable=SC2123  # deliberately hides aa-complain / aa-enforce
         PATH="$d/emptybin"
         apt-get() { printf '%s\n' "$*" >> "$calls"; return 0; }
         dpkg-query() { [[ "${*: -1}" == "apparmor" ]] && printf 'install ok installed'; return 0; }
@@ -343,6 +344,7 @@ test_apparmor_utils_missing() {
         || fail "tool install calls: $(tr '\n' ';' < "$calls" 2>/dev/null)"
     : > "$calls"
     (
+        # shellcheck disable=SC2123  # deliberately hides aa-complain / aa-enforce
         PATH="$d/toolbin"
         apt-get() { printf '%s\n' "$*" >> "$calls"; return 0; }
         dpkg-query() { [[ "${*: -1}" == "apparmor" ]] && printf 'install ok installed'; return 0; }
