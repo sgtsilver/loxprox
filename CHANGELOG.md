@@ -87,6 +87,24 @@ TLS probe now passes and the site regenerates with the hybrid group.
   not carry (its package is `crowdsec-firewall-bouncer-nftables`), so apt
   silently took Debian's old build. It now installs the `-nftables` package
   and migrates existing installs as described above.
+- **Fresh installs aborted at the CrowdSec key check.** The sanity check ran
+  `gpg --dry-run --import`, which gnupg 2.4 (Debian 13) fails with exit code 2
+  when root has no `~/.gnupg` yet — "Downloaded CrowdSec GPG key is invalid"
+  for a valid key. Every gpg call that reads the key (sanity check,
+  fingerprint extraction, dearmor into the apt keyring) now runs in a
+  throwaway `GNUPGHOME`, and the check looks for a `pub:` record instead of
+  trusting gpg's exit code. Same in `tunnel-relay/install-relay.sh`.
+- **The AppArmor nginx profile was never loaded on a stock Debian host, while
+  the deploy reported it loaded.** Debian 12 and 13 ship `apparmor` but not
+  `apparmor-utils`; `deploy.sh` installed the utils only together with a
+  missing `apparmor`, so `aa-complain` was "command not found", the failure
+  was ignored and the deploy printed `[OK] … COMPLAIN mode`. The utils are now
+  installed whenever `aa-complain` or `aa-enforce` is missing, a failing
+  `aa-complain` / `aa-enforce` is reported, and the mode is read back from
+  `/sys/kernel/security/apparmor/profiles` before anything is reported as
+  OK. If `aa-complain` fails, the profile is removed from `/etc/apparmor.d`
+  again, because without the flag `aa-complain` writes, the next boot would
+  load it in enforce mode.
 
 ## [3.0.0] — 2026-11-21
 

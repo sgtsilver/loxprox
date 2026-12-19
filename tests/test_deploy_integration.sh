@@ -316,6 +316,78 @@ test_gpg_isolated_home() {
     rm -rf "$d"
 }
 
+# 2026-12: Debian 12/13 ship apparmor but not apparmor-utils. setup_apparmor
+# installed the utils only together with a missing apparmor, so aa-complain
+# was "command not found", the failure was ignored and the deploy printed
+# OK with no profile loaded. Each case runs in a subshell (scoped mocks).
+test_apparmor_utils_missing() {
+    echo ""
+    echo "━━━ setup_apparmor() — apparmor installed, apparmor-utils missing (2026-12) ━━━"
+    local d calls out
+    d=$(mktemp -d)
+    calls="$d/apt.calls"
+    mkdir -p "$d/emptybin" "$d/toolbin" "$d/apparmor.d"
+    printf '#!/bin/sh\nexit 0\n' > "$d/toolbin/aa-complain"
+    cp "$d/toolbin/aa-complain" "$d/toolbin/aa-enforce"
+    chmod +x "$d/toolbin/aa-complain" "$d/toolbin/aa-enforce"
+
+    # The package step: utils missing → apparmor-utils installed (only it).
+    (
+        PATH="$d/emptybin"
+        apt-get() { printf '%s\n' "$*" >> "$calls"; return 0; }
+        dpkg-query() { [[ "${*: -1}" == "apparmor" ]] && printf 'install ok installed'; return 0; }
+        _loxprox_apparmor_tools >/dev/null 2>&1
+    )
+    [[ "$(cat "$calls" 2>/dev/null)" == "-o DPkg::Lock::Timeout=300 install -y apparmor-utils" ]] \
+        && pass "apparmor present, aa-complain missing → apt-get install apparmor-utils" \
+        || fail "tool install calls: $(tr '\n' ';' < "$calls" 2>/dev/null)"
+    : > "$calls"
+    (
+        PATH="$d/toolbin"
+        apt-get() { printf '%s\n' "$*" >> "$calls"; return 0; }
+        dpkg-query() { [[ "${*: -1}" == "apparmor" ]] && printf 'install ok installed'; return 0; }
+        _loxprox_apparmor_tools >/dev/null 2>&1
+    )
+    [[ ! -s "$calls" ]] && pass "both present → nothing installed" || fail "installed although present: $(tr '\n' ';' < "$calls")"
+
+    # The profile step, with the kernel's profile list as a fixture.
+    _aa_run() {   # $1 = aa-complain/aa-enforce rc, $2 = kernel list line, $3 = mode
+        (
+            APPARMOR_NGINX_PROFILE="$d/apparmor.d/usr.sbin.nginx"
+            APPARMOR_PROFILES_FILE="$d/profiles"
+            APPARMOR_NGINX_MODE="$3"
+            LOG_FILE="$d/log"
+            SCRIPT_DIR="$PROJECT_DIR"
+            printf '%s\n' "/usr/bin/man (enforce)" "$2" > "$APPARMOR_PROFILES_FILE"
+            _loxprox_apparmor_tools() { return 0; }
+            install() { cp "${@: -2:1}" "${@: -1}"; }
+            aa-complain() { return "$AA_RC"; }
+            aa-enforce() { return "$AA_RC"; }
+            AA_RC="$1"
+            setup_apparmor 2>&1
+        )
+    }
+    out=$(_aa_run 127 "" complain)
+    grep -q 'aa-complain failed (rc=127) — the nginx profile is NOT loaded' <<<"$out" \
+        && pass "aa-complain missing/failing → visible warning" || fail "no warning on aa-complain failure: $out"
+    grep -q '\[OK\].*COMPLAIN mode' <<<"$out" && fail "OK printed although aa-complain failed" || pass "no OK line on failure"
+    [[ ! -e "$d/apparmor.d/usr.sbin.nginx" ]] && pass "flag-less profile removed — a reboot cannot load it in enforce mode" \
+                                             || fail "profile left in apparmor.d without a mode flag"
+    out=$(_aa_run 0 "/usr/sbin/nginx (complain)" complain)
+    grep -q '\[OK\].*nginx profile loaded in COMPLAIN mode' <<<"$out" \
+        && pass "aa-complain ok + kernel lists /usr/sbin/nginx (complain) → OK" || fail "no OK for a verified complain load: $out"
+    out=$(_aa_run 0 "" complain)
+    grep -q 'kernel lists no /usr/sbin/nginx profile' <<<"$out" && ! grep -q '\[OK\]' <<<"$out" \
+        && pass "aa-complain rc 0 but the profile is not in the kernel → warning, no OK" || fail "unverified load reported: $out"
+    out=$(_aa_run 0 "/usr/sbin/nginx (complain)" enforce)
+    grep -q "loaded in 'complain' mode, expected 'enforce'" <<<"$out" && ! grep -q '\[OK\]' <<<"$out" \
+        && pass "enforce requested, kernel still complain → warning, no OK" || fail "mode mismatch not reported: $out"
+    out=$(_aa_run 0 "/usr/sbin/nginx (enforce)" enforce)
+    grep -q '\[OK\].*ENFORCED' <<<"$out" && pass "enforce verified → OK" || fail "no OK for a verified enforce: $out"
+    unset -f _aa_run
+    rm -rf "$d"
+}
+
 test_setup_firewall() {
     echo ""
     echo "━━━ setup_firewall() ━━━"
@@ -3537,6 +3609,7 @@ test_validate_network
 test_apply_sysctls
 test_gpg_verifier
 test_gpg_isolated_home
+test_apparmor_utils_missing
 test_setup_firewall
 test_configure_nginx
 test_configure_crowdsec

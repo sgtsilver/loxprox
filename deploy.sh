@@ -255,6 +255,8 @@ CROWDSEC_APT_LIST="${CROWDSEC_APT_LIST:-/etc/apt/sources.list.d/crowdsec.list}"
 CROWDSEC_APT_KEYRING="${CROWDSEC_APT_KEYRING:-/etc/apt/keyrings/crowdsec-archive-keyring.gpg}"
 CROWDSEC_APT_PIN="${CROWDSEC_APT_PIN:-/etc/apt/preferences.d/loxprox-crowdsec}"
 CROWDSEC_BOUNCER_CONF="${CROWDSEC_BOUNCER_CONF:-$CROWDSEC_DIR/bouncers/crowdsec-firewall-bouncer.yaml}"
+APPARMOR_NGINX_PROFILE="${APPARMOR_NGINX_PROFILE:-/etc/apparmor.d/usr.sbin.nginx}"
+APPARMOR_PROFILES_FILE="${APPARMOR_PROFILES_FILE:-/sys/kernel/security/apparmor/profiles}"
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; BLUE='\033[0;34m'; NC='\033[0m'
 
@@ -3767,12 +3769,39 @@ setup_gui() {
 # AppArmor
 # ═══════════════════════════════════════════════════════════════════════════════
 
+# 2026-12: Debian 12 and 13 ship the apparmor package preinstalled but not
+# apparmor-utils. The old "install both only if apparmor is missing" never
+# installed the utils, aa-complain was "command not found", the failure was
+# ignored and the deploy still printed OK with no profile loaded. The tools
+# are now installed whenever one is missing, and the loaded mode is read
+# back from the kernel instead of being assumed.
+_loxprox_apparmor_tools() {
+    local -a need=()
+    _loxprox_pkg_installed apparmor || need+=(apparmor)
+    if ! command -v aa-complain >/dev/null 2>&1 || ! command -v aa-enforce >/dev/null 2>&1; then
+        need+=(apparmor-utils)
+    fi
+    (( ${#need[@]} )) || return 0
+    info "AppArmor: installing ${need[*]}."
+    _loxprox_apt install -y "${need[@]}"
+}
+
+# Mode the kernel has loaded for profile $1 ("complain", "enforce", …),
+# empty when it is not loaded or the profile list is unreadable.
+_loxprox_apparmor_loaded_mode() {
+    [[ -r "$APPARMOR_PROFILES_FILE" ]] || return 0
+    awk -v want="$1" '
+        {
+            m = $NF
+            name = substr($0, 1, length($0) - length(m) - 1)
+            if (name == want) { gsub(/[()]/, "", m); print m; exit }
+        }' "$APPARMOR_PROFILES_FILE"
+}
+
 setup_apparmor() {
     banner "AppArmor"
 
-    if ! _loxprox_pkg_installed apparmor; then
-        _loxprox_apt install -y apparmor apparmor-utils
-    fi
+    _loxprox_apparmor_tools || warn "AppArmor: could not install apparmor / apparmor-utils — see the apt output above."
 
     systemctl enable apparmor
     systemctl start apparmor
@@ -3788,17 +3817,40 @@ setup_apparmor() {
     # behavior (unconditional aa-enforce of any existing profile) could have
     # flipped a soaking profile to enforce on the next deploy; it is gone.
     local profile_src="${SCRIPT_DIR:-.}/apparmor/usr.sbin.nginx"
-    local profile_dst="/etc/apparmor.d/usr.sbin.nginx"
+    local profile_dst="$APPARMOR_NGINX_PROFILE"
     local aa_mode="${APPARMOR_NGINX_MODE:-complain}"
 
     if [[ -f "$profile_src" ]]; then
         install -m 0644 -o root -g root "$profile_src" "$profile_dst"
+        local tool rc=0 loaded
         if [[ "$aa_mode" == "enforce" ]]; then
-            aa-enforce "$profile_dst"
-            ok "AppArmor: nginx profile ENFORCED (APPARMOR_NGINX_MODE=enforce)."
+            aa-enforce "$profile_dst" || rc=$?
+            tool=aa-enforce
         else
-            aa-complain "$profile_dst"
+            aa-complain "$profile_dst" || rc=$?
+            aa_mode=complain
+            tool=aa-complain
+        fi
+        if (( rc != 0 )); then
+            warn "AppArmor: $tool failed (rc=$rc) — the nginx profile is NOT loaded in $aa_mode mode."
+            if [[ "$aa_mode" == "complain" ]]; then
+                # The repo profile carries no mode flag (aa-complain writes
+                # it). Left in /etc/apparmor.d, the next boot would load it
+                # in ENFORCE mode before any soak — remove it instead.
+                rm -f "$profile_dst"
+                warn "AppArmor: removed $profile_dst so a reboot cannot load it in enforce mode. Install apparmor-utils and re-run deploy.sh."
+            fi
+            return 0
+        fi
+        loaded=$(_loxprox_apparmor_loaded_mode /usr/sbin/nginx)
+        if [[ "$loaded" == "$aa_mode" && "$aa_mode" == "enforce" ]]; then
+            ok "AppArmor: nginx profile ENFORCED (APPARMOR_NGINX_MODE=enforce)."
+        elif [[ "$loaded" == "$aa_mode" ]]; then
             ok "AppArmor: nginx profile loaded in COMPLAIN mode (soak phase — set APPARMOR_NGINX_MODE=\"enforce\" in deploy.conf after the soak; see docs/adr/0006)."
+        elif [[ -z "$loaded" ]]; then
+            warn "AppArmor: $tool returned 0, but the kernel lists no /usr/sbin/nginx profile ($APPARMOR_PROFILES_FILE) — the nginx profile is NOT active."
+        else
+            warn "AppArmor: nginx profile is loaded in '$loaded' mode, expected '$aa_mode'."
         fi
     elif [[ -f "$profile_dst" ]]; then
         warn "AppArmor: $profile_dst exists but the source tree carries no profile — leaving its mode untouched."
