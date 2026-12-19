@@ -154,7 +154,13 @@ jobs:
             if ! grep -q "policy drop" "$NFTABLES_CONF"; then echo "FAIL: nftables policy not drop"; exit 1; fi
             if ! grep -q "ip6 saddr @geoip_blocklist6 drop" "$NFTABLES_CONF"; then echo "FAIL: IPv6 GeoIP drop rule missing"; exit 1; fi
             if ! grep -q "loxprox-egress" "$NFTABLES_CONF"; then echo "FAIL: nginx egress rules missing"; exit 1; fi
-            if ! grep -qx "server_tokens off;" "$NGINX_SITE"; then echo "FAIL: server_tokens off missing"; exit 1; fi
+            # The stock nginx.conf of Debian 13 already sets "server_tokens off;" at
+            # http level; the site then only comments it (nginx rejects a
+            # second copy). Either place counts.
+            if ! grep -qx "server_tokens off;" "$NGINX_SITE" \
+                && ! grep -qE "^[[:space:]]*server_tokens[[:space:]]+off;" /etc/nginx/nginx.conf 2>/dev/null; then
+              echo "FAIL: server_tokens off missing (site and nginx.conf)"; exit 1
+            fi
 
             if [[ ! -f "$SYSCTL_CONF" ]]; then echo "FAIL: sysctl.conf missing"; exit 1; fi
             if ! grep -q "tcp_syncookies = 1" "$SYSCTL_CONF"; then echo "FAIL: syncookies missing"; exit 1; fi
