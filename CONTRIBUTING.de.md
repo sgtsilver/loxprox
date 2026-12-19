@@ -30,7 +30,7 @@ Wenn du KI verwendet hast, um einen Bug zu finden: füge den tatsächlichen Test
 
 1. `bash -n` auf alle modifizierten Shell-Scripts laufen lassen
 2. `bash tests/run-tests.sh` ausführen — die portablen Shell-Tests plus die Python-Tests, inklusive des Repo-Hygiene-Guards `tests/test_repo_hygiene.py` (der Python-Teil braucht `pytest`)
-3. Auf einer frischen Debian-12-VM testen, wenn möglich (Ergebnisse von einem Raspberry Pi sind willkommen, ein Pi ist aber kein getestetes Ziel)
+3. Auf einer frischen Debian-12- oder Debian-13-VM testen, wenn möglich (Ergebnisse von einem Raspberry Pi sind willkommen, ein Pi ist aber kein getestetes Ziel)
 4. `SECURITY.md` aktualisieren, wenn sich das Threat-Modell ändert — und `SECURITY.de.md` parallel
 5. Änderungen chirurgisch halten — dieses Projekt setzt auf Simplicity vor Vollständigkeit
 

@@ -139,6 +139,66 @@ zurückgibt) plus eine gültige TLS-Cert-Kette.
 
 ---
 
+## Post-Quantum-Schlüsselaustausch (Debian 13)
+
+Auf einem Host, dessen nginx gegen **OpenSSL 3.5 oder neuer** gelinkt ist —
+Debian 13 (Trixie) —, lässt der Deploy `:1080` den hybriden
+Post-Quantum-Schlüsselaustausch **X25519MLKEM768** bevorzugen (klassisches
+X25519 kombiniert mit ML-KEM-768, FIPS 203). Das schützt den
+Schlüsselaustausch gegen „heute mitschneiden, später mit einem
+Quantencomputer entschlüsseln“.
+Clients, die ihn nicht anbieten (ältere Apps, Browser, `curl` auf älteren
+Systemen), nutzen weiter X25519 oder die NIST-Kurven, unverändert.
+
+Wie der Deploy entscheidet: Bevor er die Site schreibt, lässt er `nginx -t`
+auf eine Wegwerf-Config laufen, die nur die Gruppen-Zeile enthält. Nimmt
+nginx sie an, bekommen beide `:1080`-Server-Blöcke
+
+```nginx
+ssl_ecdh_curve      "X25519MLKEM768 / X25519:prime256v1:secp384r1";
+```
+
+Lehnt nginx sie ab — das OpenSSL 3.0 von Debian 12 kennt die Gruppe nicht —, bleibt
+die Zeile weg und es gelten die OpenSSL-Defaults, genau wie bisher. Sie wird
+nie dort geschrieben, wo sie `nginx -t` scheitern ließe (das würde `:1080`
+auf Plain-HTTP zurückwerfen). Das Probe-Ergebnis ist Teil des
+Render-Fingerprints der Site, deshalb ergänzt der nächste Deploy nach einem
+Upgrade von Debian 12 auf 13 die Zeile von selbst.
+
+Beide `:1080`-Server tragen sie mit Absicht: OpenSSL wählt die
+Schlüsselaustausch-Gruppe aus den Einstellungen des *Default*-Servers (der
+Scanner-Falle), bevor SNI den echten Server auswählt. Eine Gruppen-Zeile nur
+im echten Server hätte keine Wirkung. Details:
+[ADR 0007](adr/0007-debian-13-and-post-quantum-tls.md).
+
+**Auf dem Gateway prüfen** (Debian 13):
+
+```bash
+openssl version                       # OpenSSL 3.5.x oder neuer
+grep -c 'ssl_ecdh_curve .*X25519MLKEM768' /etc/nginx/sites-available/loxone   # 2
+openssl s_client -connect 127.0.0.1:1080 -servername loxprox.example.com \
+    -groups X25519MLKEM768 </dev/null 2>&1 | grep -E 'Negotiated TLS1.3 group|Temp Key'
+# → Negotiated TLS1.3 group: X25519MLKEM768
+```
+
+`sudo bash test-gateway.sh` macht denselben Check (und überspringt ihn auf
+OpenSSL 3.0 mit einem Hinweis).
+
+**Was Clients tatsächlich nutzen:** Der echte Server schreibt pro Verbindung
+eine Zeile nach `/var/log/nginx/loxprox-tls.log` — Zeit, Client-IP, SNI,
+TLS-Version, Schlüsselaustausch-Gruppe, Cipher:
+
+```text
+2026-12-19T10:15:02+01:00 203.0.113.7 sni="loxprox.example.com" TLSv1.3 X25519MLKEM768 TLS_AES_256_GCM_SHA384
+```
+
+Das nginx von Debian 13 (1.26) gibt die hybride Gruppe eventuell als Codepoint
+**`0x11ec`** statt mit Namen aus — das ist dasselbe X25519MLKEM768. Das Log
+wird 14 Tage aufbewahrt und nicht von CrowdSec gelesen; das Access-Log, das
+CrowdSec parst, behält sein Format.
+
+---
+
 ## Renewals — vollautomatisch
 
 `acme.sh` bringt einen täglichen Cron-Eintrag mit, der `acme.sh --cron`

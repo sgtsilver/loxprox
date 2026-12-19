@@ -2,6 +2,7 @@
 
 - **Status:** accepted
 - **Date:** 2026-05-06
+- **Amended by:** [ADR 0007](0007-debian-13-and-post-quantum-tls.md) — supported OS is Debian 12 and Debian 13
 
 ## Context
 

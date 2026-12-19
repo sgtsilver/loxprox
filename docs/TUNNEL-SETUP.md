@@ -46,7 +46,7 @@ Key properties:
 
 ## Prerequisites
 
-1. A **VPS with a public IPv4** running Debian 12 (smallest instance is fine:
+1. A **VPS with a public IPv4** running Debian 12 or 13 (smallest instance is fine:
    1 vCPU / 1 GB RAM).
 2. A **domain or DNS name** with an A record pointing at the VPS.
    Privacy note: choose a neutral, user-chosen name. Never embed the

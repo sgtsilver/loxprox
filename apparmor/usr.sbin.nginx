@@ -1,4 +1,4 @@
-# LoxProx — AppArmor profile for nginx (Debian 12)
+# LoxProx — AppArmor profile for nginx (Debian 12 and 13)
 #
 # Installed by deploy.sh:setup_apparmor() to /etc/apparmor.d/usr.sbin.nginx.
 # Debian ships no nginx profile, so this is authored for exactly the gateway's

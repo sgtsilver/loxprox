@@ -40,7 +40,7 @@ Internet ──► Router:1080 ──► Gateway:1080 ──► Loxone:80
 
 | File | Purpose |
 |------|---------|
-| `deploy.sh` | One-shot Debian 12 hardening & installation (~6200 lines, idempotent) |
+| `deploy.sh` | One-shot Debian 12 / 13 hardening & installation (~6500 lines, idempotent) |
 | `detect-loxone.sh` | Network autodetector — finds your Miniserver by MAC OUI and API fingerprint |
 | `test-gateway.sh` | 50+ automated checks — run after deploy to verify every control |
 | `set-static-ip.sh` | Pre-deploy VM network configuration |
@@ -171,8 +171,8 @@ The Miniserver Gen 1 CPU cannot handle SSL. The gateway terminates TLS and speak
 
 | Platform | Status | Notes |
 |----------|--------|-------|
-| Debian 12 VM (Proxmox) | ✅ Production | 1 vCPU, 1 GB RAM, 5 GB disk |
-| Raspberry Pi 4/5 | ⚠️ In scope, not a tested target | Official ARM64 packages; the tested target is a Debian 12 VM |
+| Debian 12 VM (Proxmox) | ✅ Production (Debian 13: supported, CI-tested) | 1 vCPU, 1 GB RAM, 5 GB disk |
+| Raspberry Pi 4/5 | ⚠️ In scope, not a tested target | Official ARM64 packages; the tested target is a Debian 12 or 13 VM |
 | Raspberry Pi 3 | ⚠️ In scope, not a tested target | Requires 64-bit Raspberry Pi OS |
 | Raspberry Pi 2 | ⚠️ Partial | Needs 64-bit kernel or manual compile |
 | Raspberry Pi 1 / Zero | ❌ Not supported | ARMv6, no 64-bit support |
@@ -186,7 +186,7 @@ Workflow in `.github/workflows/ci.yml`:
 - **Syntax check** — `bash -n` on every script
 - **Python unit tests** — pytest with mocked `subprocess.run()` for `progressive-ban.py`
 - **Shell unit tests** — portable mock-based tests for `deploy.sh` and `detect-loxone.sh` functions
-- **Integration test** — config generation validation inside a Debian 12 Docker container
+- **Integration test** — config generation validation inside Debian 12 and Debian 13 Docker containers
 - **Markdown link check** — validates all documentation links
 
 ## GitHub Repository Setup

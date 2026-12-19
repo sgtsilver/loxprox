@@ -336,7 +336,7 @@ test_security_updates() {
 Reading package lists...
 Inst libssl3 [3.0.11-1~deb12u1] (3.0.11-1~deb12u2 Debian-Security:12/oldstable-security [amd64])
 Inst tzdata [2024a-0+deb12u1] (2024b-0+deb12u1 Debian:12.8/stable [all])
-Inst crowdsec [1.6.2] (1.6.4 crowdsec:bookworm [amd64])
+Inst crowdsec [1.6.2] (1.6.4 crowdsec:any [amd64])
 Conf libssl3 (3.0.11-1~deb12u2 Debian-Security:12/oldstable-security [amd64])
 EOF
     fresh_alerts; rm -f "$seen" "$STATE/sec_updates_last_run"

@@ -49,7 +49,7 @@ Kerneigenschaften:
 
 ## Voraussetzungen
 
-1. Ein **VPS mit öffentlicher IPv4** unter Debian 12 (kleinste Instanz
+1. Ein **VPS mit öffentlicher IPv4** unter Debian 12 oder 13 (kleinste Instanz
    reicht: 1 vCPU / 1 GB RAM).
 2. Ein **Domain- oder DNS-Name** mit A-Record auf den VPS.
    Datenschutzhinweis: einen neutralen, selbst gewählten Namen nehmen.

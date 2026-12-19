@@ -63,7 +63,7 @@ Stack:
 - auditd für die Erkennung von Config-Tampering
 - Discord-Alerting bei Security-Events
 
-Deploy: ein Script (`deploy.sh`, ~6200 Zeilen, idempotent). Validierung: 100+ automatisierte Checks. Die Härtung folgt den CIS-Debian-12-Empfehlungen; ein externes Audit oder eine Zertifizierung gibt es nicht (ein KI-gestütztes, rein repo-basiertes Selbst-Audit von v1.3.3 aus 2026-05 liegt in `audits/`).
+Deploy: ein Script (`deploy.sh`, ~6500 Zeilen, idempotent). Validierung: 100+ automatisierte Checks. Die Härtung folgt den CIS-Debian-12-Empfehlungen; ein externes Audit oder eine Zertifizierung gibt es nicht (ein KI-gestütztes, rein repo-basiertes Selbst-Audit von v1.3.3 aus 2026-05 liegt in `audits/`).
 
 LAN umgeht das Gateway vollständig — nur internet-facing Traffic wird gehärtet. Läuft auf einer 1 vCPU / 1 GB VM (2 vCPU / 2 GB empfohlen für Angriffs-Reserve); Raspberry-Pi-Hardware ist im Scope, aber kein getestetes Ziel. **Nur VM — LXC wird nicht unterstützt**, weil sich mehrere Kernel-Level-Verteidigungen (Sysctls inklusive der Fragnesia-Mitigation, auditd, AppArmor-Enforcement, nftables) aus einem Container heraus nicht anwenden lassen und stillschweigend zu No-Ops würden.
 
@@ -78,7 +78,7 @@ Source-available, nicht-kommerzielle Lizenz. Feedback von allen willkommen, die 
 LoxProx deployt einen mehrschichtigen Verteidigungsstack (nftables → nginx → CrowdSec IDS → AppSec WAF → Firewall Bouncer → AppArmor/auditd) auf einer Debian-12-VM und schützt den externen Zugriff transparent, ohne LAN-Nutzer zu beeinträchtigen.
 
 Technische Highlights:
-- Idempotentes Deploy-Script mit ~6200 Zeilen
+- Idempotentes Deploy-Script mit ~6500 Zeilen
 - Validierungs-Suite mit 100+ automatisierten Checks
 - Scanner-Falle mit eskalierenden HARD-/SOFT-Ban-Leitern
 - Raspberry-Pi-Hardware im Scope (kein getestetes Ziel)

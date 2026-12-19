@@ -286,7 +286,7 @@ If a webhook URL is compromised or you need to rotate credentials:
 ### AppSec Returning 401 Errors
 
 If you see AppSec 401 errors in nginx logs, the bouncer API key may have changed:
-1. Read current key: `awk '/^api_key:/ {print $2}' /etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml.local`
+1. Read current key: `sudo awk '/^api_key:/ {print $2}' /etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml.local /etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml` — the first real value wins (installs from v3.0.0 and earlier keep the key in `.yaml.local`, packagecloud's bouncer package writes it into the main `.yaml`; `${API_KEY}` is a placeholder, not a key)
 2. Update `/etc/nginx/crowdsec-appsec.conf` with the new key
 3. `sudo nginx -s reload`
 4. Or simply re-run `deploy.sh` which regenerates the include file automatically

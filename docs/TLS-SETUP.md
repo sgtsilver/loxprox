@@ -131,6 +131,62 @@ a valid TLS cert chain.
 
 ---
 
+## Post-quantum key exchange (Debian 13)
+
+On a host whose nginx is linked against **OpenSSL 3.5 or newer** — Debian 13
+(Trixie) — the deploy makes `:1080` prefer the hybrid post-quantum key
+exchange **X25519MLKEM768** (classical X25519 combined with ML-KEM-768,
+FIPS 203). That protects the key exchange against "record now, decrypt
+later with a quantum computer". Clients that do not offer it (older apps, browsers,
+`curl` on older systems) keep using X25519 or the NIST curves, unchanged.
+
+How the deploy decides: before it writes the site, it runs `nginx -t` on a
+throwaway config that contains only the group line. If nginx accepts it,
+both `:1080` server blocks get
+
+```nginx
+ssl_ecdh_curve      "X25519MLKEM768 / X25519:prime256v1:secp384r1";
+```
+
+If nginx rejects it — Debian 12's OpenSSL 3.0 does not know the group — the
+line is left out and OpenSSL's defaults apply, exactly as before. It is never
+written where it would make `nginx -t` fail (which would drop `:1080` back to
+plain HTTP). The probe result is part of the site's render fingerprint, so
+the next deploy after an upgrade from Debian 12 to 13 adds the line by itself.
+
+Both `:1080` servers carry it on purpose: OpenSSL picks the key-exchange
+group from the *default* server's settings (the scanner trap), before SNI
+selects the real server. A group line only in the real server would have no
+effect. Details: [ADR 0007](adr/0007-debian-13-and-post-quantum-tls.md).
+
+**Verify on the gateway** (Debian 13):
+
+```bash
+openssl version                       # OpenSSL 3.5.x or newer
+grep -c 'ssl_ecdh_curve .*X25519MLKEM768' /etc/nginx/sites-available/loxone   # 2
+openssl s_client -connect 127.0.0.1:1080 -servername loxprox.example.com \
+    -groups X25519MLKEM768 </dev/null 2>&1 | grep -E 'Negotiated TLS1.3 group|Temp Key'
+# → Negotiated TLS1.3 group: X25519MLKEM768
+```
+
+`sudo bash test-gateway.sh` runs the same check (and skips it with a note on
+OpenSSL 3.0).
+
+**What clients actually use:** the real server writes one line per
+connection to `/var/log/nginx/loxprox-tls.log` — time, client IP, SNI, TLS
+version, key-exchange group, cipher:
+
+```text
+2026-12-19T10:15:02+01:00 203.0.113.7 sni="loxprox.example.com" TLSv1.3 X25519MLKEM768 TLS_AES_256_GCM_SHA384
+```
+
+Debian 13's nginx (1.26) may print the hybrid group as its code point
+**`0x11ec`** instead of its name — that is the same X25519MLKEM768. The log
+is kept for 14 days and is not read by CrowdSec; the access log CrowdSec
+parses keeps its format.
+
+---
+
 ## Renewals — fully automatic
 
 `acme.sh` ships with a daily cron entry that runs `acme.sh --cron`. That

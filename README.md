@@ -5,7 +5,7 @@
 [![Release](https://img.shields.io/github/v/release/sgtsilver/loxprox?label=release&color=brightgreen)](https://github.com/sgtsilver/loxprox/releases)
 [![CI](https://github.com/sgtsilver/loxprox/actions/workflows/ci.yml/badge.svg)](https://github.com/sgtsilver/loxprox/actions/workflows/ci.yml)
 [![License: Non-Commercial](https://img.shields.io/badge/License-Non--Commercial-red.svg)](#lizenz)
-[![Debian 12](https://img.shields.io/badge/Debian-12-A81D33?logo=debian)](#)
+[![Debian 12 | 13](https://img.shields.io/badge/Debian-12%20%7C%2013-A81D33?logo=debian)](#)
 
 > **Ein sofort einsatzbereites Security-Gateway für den Loxone Miniserver Gen 1.** Kein TLS, keine eingebaute Auth, keine Rate Limits — LoxProx ergänzt transparent jeden Schutz, den die Hardware vermissen lässt. Deine App läuft weiter; das Gateway steckt die Treffer ein.
 
@@ -70,7 +70,7 @@ LoxProx setzt sich davor und liefert die gesamte fehlende Sicherheitsschicht.
 
 > **Neu bei Linux?** Du hast einen Loxone Miniserver, aber noch nie ein Terminal benutzt? Kein Problem — wir urteilen nicht und grenzen niemanden aus. Folge stattdessen der sanften Schritt-für-Schritt-Anleitung zum Kopieren: **[Installation für Linux-Einsteiger](docs/INSTALL-FOR-NEWBIES.de.md)**.
 
-1. **Lege eine Debian-12-VM an** — mindestens 1 vCPU, 1 GB RAM, 5 GB Disk (siehe [Hardware-Anforderungen](#hardware-anforderungen)). **Nur VM — kein LXC** (mehrere Schutzmechanismen laufen im Container ins Leere; `deploy.sh` bricht ab, außer du setzt `ALLOW_LXC=1`).
+1. **Lege eine Debian-12- oder Debian-13-VM an** — mindestens 1 vCPU, 1 GB RAM, 5 GB Disk (siehe [Hardware-Anforderungen](#hardware-anforderungen)). **Nur VM — kein LXC** (mehrere Schutzmechanismen laufen im Container ins Leere; `deploy.sh` bricht ab, außer du setzt `ALLOW_LXC=1`).
 2. **Statische IP setzen** — `set-static-ip.sh` in die Ziel-VM kopieren und dort ausführen.
 3. **Repo auf die Ziel-VM holen** (`git clone` oder scp).
 4. **Finde deinen Miniserver** — `chmod +x detect-loxone.sh && ./detect-loxone.sh` gibt IP, MAC, Firmware und passende Config-Werte aus.
@@ -193,9 +193,11 @@ DISCORD_WEBHOOK_URL=""                     # optionales Alerting — leer lassen
 | CPU | 1 vCPU | **2 vCPU** |
 | RAM | **1 GB** | **2 GB** |
 | Disk | 5 GB | 10 GB |
-| OS | Debian 12 (Bookworm) 64-bit | Debian 12 |
+| OS | Debian 12 (Bookworm) oder Debian 13 (Trixie), 64-bit | Debian 13 |
 
-**Unterstütztes Ziel: eine Debian-12-VM (Bookworm).** Darauf laufen die Referenz-Installation und die Tests des Projekts. Das CrowdSec-Paket-Repository ist auf `bookworm` festgenagelt, und `deploy.sh` warnt bei jedem anderen OS nur („continuing“). Debian 13 und das aktuelle Raspberry Pi OS sind ungetestet.
+**Unterstützte Ziele: eine Debian-12- (Bookworm) oder Debian-13-VM (Trixie)** ([ADR 0007](docs/adr/0007-debian-13-and-post-quantum-tls.md)). Die CI lässt die Container-Tests auf beiden Releases laufen; die Referenz-Installation läuft auf Debian 12. CrowdSec kommt aus der distributionsunabhängigen `any`-Suite von packagecloud (eine `trixie`-Suite gibt es nicht), und ein apt-Pin hält Debians eigene, ältere `crowdsec`-Pakete fern. `deploy.sh` warnt bei jedem anderen OS nur („continuing“). Das aktuelle Raspberry Pi OS ist ungetestet.
+
+**Post-Quantum-TLS auf Debian 13:** Mit `ENABLE_TLS=true` auf einem Host, dessen nginx OpenSSL 3.5 oder neuer nutzt (Debian 13), bevorzugt `:1080` den hybriden Schlüsselaustausch `X25519MLKEM768`; Debian 12 mit OpenSSL 3.0 bleibt bei den klassischen Gruppen. Siehe [TLS-SETUP](docs/TLS-SETUP.de.md#post-quantum-schlüsselaustausch-debian-13).
 
 **Miniserver:** Gen 1 (reines HTTP auf Port 80) ist das getestete Ziel. `detect-loxone.sh` erkennt an der HTTPS-Antwort auch einen Gen 2 oder neuer und empfiehlt dann nur, TLS auf dem Gateway zu aktivieren; ein Setup mit Gen 2 oder neuer ist nicht getestet.
 
@@ -215,7 +217,7 @@ Die Referenz-Installation ist eine **Proxmox-VM mit 1 vCPU und 1 GB RAM**. Der S
 
 ### Raspberry Pi
 
-Raspberry-Pi-Hardware ist im Scope, aber **kein getestetes Ziel**: Die Tests und die Referenz-Installation des Projekts laufen auf einer x86-64-Debian-12-VM. Die Tabelle folgt der von CrowdSec veröffentlichten Architektur-Unterstützung, nicht LoxProx-Testläufen. Nimm ein 64-bit-OS auf Debian-12-Basis (Bookworm); das aktuelle Raspberry Pi OS (Debian-13-Basis) ist ungetestet. Lass nach dem Deploy `sudo bash test-gateway.sh` laufen.
+Raspberry-Pi-Hardware ist im Scope, aber **kein getestetes Ziel**: Die Tests und die Referenz-Installation des Projekts laufen auf einer x86-64-Debian-VM. Die Tabelle folgt der von CrowdSec veröffentlichten Architektur-Unterstützung, nicht LoxProx-Testläufen. Nimm ein 64-bit-OS auf Basis von Debian 12 (Bookworm) oder Debian 13 (Trixie); das aktuelle Raspberry Pi OS (Debian-13-Basis) ist ungetestet. Lass nach dem Deploy `sudo bash test-gateway.sh` laufen.
 
 | Modell | Architektur | RAM | Erwartete Kompatibilität | Hinweis |
 |--------|-------------|-----|----------------|---------|

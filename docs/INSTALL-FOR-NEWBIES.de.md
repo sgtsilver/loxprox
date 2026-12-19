@@ -22,10 +22,10 @@ Internet  →  dein Router  →  LoxProx-Gateway  →  dein Loxone Miniserver
 
 ## Was du brauchst
 
-- **Einen kleinen Computer dafür.** LoxProx ist für **Debian 12** in einer **virtuellen Maschine** gebaut und darauf getestet. Nimm, was du schon hast (Details in [Schritt 1](#schritt-1--einen-kleinen-computer-besorgen)):
+- **Einen kleinen Computer dafür.** LoxProx ist für **Debian 12 und Debian 13** in einer **virtuellen Maschine** gebaut und darauf getestet. Nimm, was du schon hast (Details in [Schritt 1](#schritt-1--einen-kleinen-computer-besorgen)):
   - eine **virtuelle Maschine** auf einem Proxmox-/Heimserver (das getestete Setup), oder
-  - irgendeinen **alten Mini-PC oder Laptop**, den du löschen und mit Debian 12 neu aufsetzen kannst, oder
-  - einen **Raspberry Pi** mit einem 64-bit-System auf Debian-12-Basis — möglich, aber vom Projekt nicht getestet.
+  - irgendeinen **alten Mini-PC oder Laptop**, den du löschen und mit Debian 13 neu aufsetzen kannst, oder
+  - einen **Raspberry Pi** mit einem 64-bit-System auf Basis von Debian 12 oder 13 — möglich, aber vom Projekt nicht getestet.
 - **Die Daten deines Miniservers** — dafür gibt es ein Tool, das sie für dich findet. Kein Stress, wenn du sie noch nicht kennst.
 - **Etwa 30–45 Minuten** und dein Lieblingsgetränk. (Falls dein Lieblingsgetränk Alkohol enthält, heb dir die Runde vielleicht für *danach* auf — einen klaren Kopf willst du behalten, während du umbaust, wie dein Zuhause mit dem Internet spricht.)
 - Mehr nicht. Du musst **kein** Programmierer sein.
@@ -38,15 +38,15 @@ Zur Größe: 1 CPU und **1 GB RAM** ist das Minimum; **2 CPU / 2 GB** ist komfor
 
 ## Schritt 1 — Einen kleinen Computer besorgen
 
-Du brauchst nur *irgendetwas*, auf dem **Debian 12** läuft (eine beliebte, kostenlose, grundsolide Linux-Version). Auf Debian 12 ist LoxProx gebaut und getestet; neuere Versionen (Debian 13) sind ungetestet. Wähle den Weg, der zu dir passt:
+Du brauchst nur *irgendetwas*, auf dem **Debian 13** oder **Debian 12** läuft (eine beliebte, kostenlose, grundsolide Linux-Version). Beide werden unterstützt; für ein neues Setup nimm **Debian 13** — die aktuelle Version, und die, auf der das HTTPS von LoxProx auch den neuesten, quantenresistenten Schlüsselaustausch nutzt. Wähle den Weg, der zu dir passt:
 
-- **Du hast einen Proxmox- oder anderen Heimserver →** lege eine neue VM an, gib ihr 1–2 CPUs, 1–2 GB RAM, ~5 GB Disk und installiere Debian 12. (Proxmox hat sogar eine „Debian 12"-Vorlage.) Das ist das getestete Setup.
-- **Du hast einen alten PC/Laptop →** lade Debian 12 von [debian.org](https://www.debian.org/distrib/), schreibe es auf einen USB-Stick und installiere es. Der Debian-Installer nimmt dich an die Hand.
-- **Du hast einen Raspberry Pi →** das kann funktionieren, ist vom Projekt aber nicht getestet. Nimm ein **64-bit**-System auf Debian-12-Basis (Bookworm). Das aktuelle Raspberry Pi OS basiert auf einem neueren Debian (13) und ist ungetestet. Flashe es mit dem offiziellen [Raspberry Pi Imager](https://www.raspberrypi.com/software/) und rechne mit etwas zusätzlicher Fehlersuche.
+- **Du hast einen Proxmox- oder anderen Heimserver →** lege eine neue VM an, gib ihr 1–2 CPUs, 1–2 GB RAM, ~5 GB Disk und installiere Debian 13. (Proxmox hat sogar fertige Debian-Vorlagen.) Das ist das getestete Setup.
+- **Du hast einen alten PC/Laptop →** lade Debian 13 von [debian.org](https://www.debian.org/distrib/), schreibe es auf einen USB-Stick und installiere es. Der Debian-Installer nimmt dich an die Hand.
+- **Du hast einen Raspberry Pi →** das kann funktionieren, ist vom Projekt aber nicht getestet. Nimm ein **64-bit**-System auf Basis von Debian 12 (Bookworm) oder Debian 13 (Trixie). Das aktuelle Raspberry Pi OS (Debian-13-Basis) ist mit LoxProx nicht getestet. Flashe es mit dem offiziellen [Raspberry Pi Imager](https://www.raspberrypi.com/software/) und rechne mit etwas zusätzlicher Fehlersuche.
 
 Bei der Installation kannst du einfach die Standardwerte übernehmen. Nur eines merken: **Schreib dir Benutzername und Passwort auf, die du anlegst.**
 
-> Nichts davon zur Hand? Eine kleine VM auf einem Heimserver oder ein alter Mini-PC mit Debian 12 ist der freundlichste Einstieg.
+> Nichts davon zur Hand? Eine kleine VM auf einem Heimserver oder ein alter Mini-PC mit Debian 13 ist der freundlichste Einstieg.
 
 ## Schritt 2 — Zum „Terminal" kommen
 

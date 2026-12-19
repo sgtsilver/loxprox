@@ -10,7 +10,7 @@ LOXONE_IP="<LOXONE_IP>"    # Loxone Miniserver LAN IP
 
 echo "[+] Installing Nginx..."
 apt-get update
-apt-get install -y nginx nginx-extras
+apt-get install -y nginx
 
 echo "[+] Deploying Nginx config for Loxone proxy..."
 cat > /etc/nginx/sites-available/loxone <<'EOF'
@@ -85,9 +85,17 @@ echo "[+] Installing CrowdSec..."
 # Hard-fail (=hard): abort when quorum can't be reached.
 # Any CONFLICTING fingerprint is always fatal — that's a positive attack signal.
 KEYRING="/etc/apt/keyrings/crowdsec-archive-keyring.gpg"
+# 2026-12: gpg works in a throwaway GNUPGHOME — on a fresh host root has no
+# ~/.gnupg and gnupg 2.4 (Debian 13) exits 2 from --dry-run --import even for
+# a valid key. Removed on exit.
+GNUPGHOME=$(mktemp -d)
+export GNUPGHOME
+chmod 700 "$GNUPGHOME"
+trap 'gpgconf --homedir "$GNUPGHOME" --kill all >/dev/null 2>&1 || true; rm -rf "$GNUPGHOME"' EXIT
 TMP_KEY=$(mktemp)
 curl -fsSL -o "$TMP_KEY" "https://packagecloud.io/crowdsec/crowdsec/gpgkey"
-if ! gpg --dry-run --import "$TMP_KEY" &>/dev/null; then
+KEY_LIST=$(gpg --batch --show-keys --with-colons "$TMP_KEY" 2>/dev/null) || true
+if ! grep -q '^pub:' <<<"$KEY_LIST"; then
     rm -f "$TMP_KEY"
     echo "ERROR: CrowdSec GPG key download failed or is invalid."
     exit 1
@@ -151,7 +159,9 @@ fi
 
 gpg --dearmor < "$TMP_KEY" > "$KEYRING"
 rm -f "$TMP_KEY"
-echo "deb [signed-by=${KEYRING}] https://packagecloud.io/crowdsec/crowdsec/debian bookworm main" \
+# packagecloud's distro-agnostic suite (2026-12): there is no trixie suite,
+# and the bookworm suite carries the same packages — one line for Debian 12 and 13.
+echo "deb [signed-by=${KEYRING}] https://packagecloud.io/crowdsec/crowdsec/any any main" \
     > /etc/apt/sources.list.d/crowdsec.list
 apt-get update -q
 apt-get install -y crowdsec

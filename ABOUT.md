@@ -63,7 +63,7 @@ Stack:
 - auditd for config tampering detection
 - Discord alerting on security events
 
-Deploy: one script (`deploy.sh`, ~6200 lines, idempotent). Validate: 100+ automated checks. The hardening follows CIS Debian 12 guidance; there is no external audit or certification (a 2026-05 AI-assisted, repo-only self-audit of v1.3.3 is kept in `audits/`).
+Deploy: one script (`deploy.sh`, ~6500 lines, idempotent). Validate: 100+ automated checks. The hardening follows CIS Debian 12 guidance; there is no external audit or certification (a 2026-05 AI-assisted, repo-only self-audit of v1.3.3 is kept in `audits/`).
 
 LAN bypasses the gateway entirely — only internet-facing traffic is hardened. Runs on a 1 vCPU / 1 GB VM (2 vCPU / 2 GB recommended for attack headroom); Raspberry Pi hardware is in scope but not a tested target. **VM-only — LXC unsupported**, because several kernel-level defenses (sysctls including the Fragnesia mitigation, auditd, AppArmor enforcement, nftables) cannot be applied from inside a container and would silently no-op.
 
@@ -78,7 +78,7 @@ Published **LoxProx**, a source-available security gateway for Loxone Miniserver
 LoxProx deploys a layered defense stack (nftables → nginx → CrowdSec IDS → AppSec WAF → firewall bouncer → AppArmor/auditd) on a Debian 12 VM, transparently protecting external access without affecting LAN users.
 
 Technical highlights:
-- Idempotent ~6200-line deployment script
+- Idempotent ~6500-line deployment script
 - 100+-check automated validation suite
 - Scanner trap with escalating HARD/SOFT ban ladders
 - Raspberry Pi hardware in scope (not a tested target)

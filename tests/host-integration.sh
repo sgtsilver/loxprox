@@ -14,6 +14,13 @@
 #   sudo CI=true bash tests/host-integration.sh nginx-apparmor         # host with docker
 #   sudo CI=true bash tests/host-integration.sh nginx-appsec           # host with docker
 #   sudo CI=true bash tests/host-integration.sh crowdsec crowdsec-rotation  # host with CrowdSec
+#
+# 2026-12 (ADR 0007): the container sections run on the Debian release in
+# LOXPROX_CI_DEBIAN (12 or 13, default 12), and the nginx sections install
+# LOXPROX_CI_NGINX: "nginx" (what deploy.sh installs since 2026-12) or
+# "nginx-extras" (an install from an earlier release, kept as the legacy
+# case; the default, so the AppArmor controls keep their lua / perl modules).
+#   sudo CI=true LOXPROX_CI_DEBIAN=13 LOXPROX_CI_NGINX=nginx bash tests/host-integration.sh nginx-edge
 # ═══════════════════════════════════════════════════════════════════════════════
 
 set -uo pipefail
@@ -22,6 +29,17 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(dirname "$HERE")"
 PASSED=0
 FAILED=0
+CI_DEBIAN="${LOXPROX_CI_DEBIAN:-12}"
+case "$CI_DEBIAN" in
+    12|13) ;;
+    *) echo "LOXPROX_CI_DEBIAN must be 12 or 13, not '$CI_DEBIAN'." >&2; exit 2 ;;
+esac
+CI_IMAGE="debian:$CI_DEBIAN"
+CI_NGINX="${LOXPROX_CI_NGINX:-nginx-extras}"
+case "$CI_NGINX" in
+    nginx|nginx-extras) ;;
+    *) echo "LOXPROX_CI_NGINX must be nginx or nginx-extras, not '$CI_NGINX'." >&2; exit 2 ;;
+esac
 pass()    { echo "  ✓ $1"; PASSED=$((PASSED + 1)); }
 fail()    { echo "  ✗ $1"; FAILED=$((FAILED + 1)); }
 note()    { echo "    $1"; }
@@ -124,7 +142,7 @@ t_journald() {
     setup_journald >/dev/null 2>&1 && pass "setup_journald returns 0" || fail "setup_journald failed"
     systemctl is-active --quiet systemd-journald && pass "systemd-journald active after the restart" \
                                                  || fail "systemd-journald NOT active after the restart"
-    systemd-analyze cat-config systemd/journald.conf 2>/dev/null | grep -qx "SystemMaxUse=${JOURNALD_SYSTEM_MAX_USE}" \
+    grep -qx "SystemMaxUse=${JOURNALD_SYSTEM_MAX_USE}" < <(systemd-analyze cat-config systemd/journald.conf 2>/dev/null) \
         && pass "effective journald config carries SystemMaxUse=${JOURNALD_SYSTEM_MAX_USE}" \
         || fail "SystemMaxUse not in the effective journald config"
     sleep 2
@@ -137,7 +155,7 @@ t_journald() {
     fi
     logger -t loxprox-ci "journald-still-logging-$t0"
     sleep 1
-    journalctl -t loxprox-ci --since "@$t0" -o cat --no-pager | grep -q "journald-still-logging-$t0" \
+    grep -q "journald-still-logging-$t0" < <(journalctl -t loxprox-ci --since "@$t0" -o cat --no-pager) \
         && pass "logging works after the restart" || fail "message logged after the restart not found"
 
     inv_before=$(systemctl show -p InvocationID --value systemd-journald)
@@ -185,7 +203,7 @@ t_auditd() {
         # a PATH record of the same event naming the probe file.
         serials=$(grep -F "key=\"$key\"" "$log" | grep -oE 'audit\([0-9.]+:[0-9]+\)' | sort -u)
         if [[ -n "$serials" ]] \
-            && grep -F -f <(printf '%s\n' "$serials") "$log" | grep -q "name=\"${dir}ci-audit-probe\""; then
+            && grep -q "name=\"${dir}ci-audit-probe\"" < <(grep -F -f <(printf '%s\n' "$serials") "$log"); then
             pass "write under $dir produced an audit event with key $key (raw audit.log; ausearch returned: $(tail -1 <<<"$events"))"
         else
             fail "no audit event for ${dir}ci-audit-probe under key $key"
@@ -371,7 +389,7 @@ t_panel_stop() {
         && pass "systemctl stop took $(awk -v a="$t0" -v b="$t1" 'BEGIN {printf "%.1f", b - a}') s (was ~90 s + SIGKILL)" \
         || fail "systemctl stop took $(awk -v a="$t0" -v b="$t1" 'BEGIN {printf "%.1f", b - a}') s"
     [[ "$result" == "0" ]] && pass "no stop timeout / SIGKILL in the unit's journal" || fail "stop escalated to SIGKILL"
-    journalctl -u "$unit" -o cat --no-pager -q | grep -q 'LoxProx Panel stopped.' \
+    grep -q 'LoxProx Panel stopped.' < <(journalctl -u "$unit" -o cat --no-pager -q) \
         && pass "panel logged a clean exit" || fail "no clean-exit line in the journal"
     rm -rf "$d"
 }
@@ -434,7 +452,7 @@ t_logrotate() {
     exec 7>>/var/log/loxprox-gui.log
     echo "before-rotation" >&7
     logrotate -f "$LOXPROX_LOGROTATE_CONF" >/dev/null 2>&1
-    zcat /var/log/loxprox-gui.log.1.gz 2>/dev/null | grep -q before-rotation \
+    grep -q before-rotation < <(zcat /var/log/loxprox-gui.log.1.gz 2>/dev/null) \
         && pass "rotated copy (.1.gz) holds the pre-rotation line" || fail "pre-rotation line not in loxprox-gui.log.1.gz"
     echo "after-rotation" >&7
     exec 7>&-
@@ -452,11 +470,11 @@ t_logrotate() {
         || fail "11 MB log not rotated on an unforced run ($(ls -la /var/log/loxprox-monitor.log* | tr '\n' ' '))"
 }
 
-# ── nginx-extras under the AppArmor profile + proxied security headers ──────
+# ── nginx under the AppArmor profile + proxied security headers ─────────────
 
 CTR=loxprox-ci-nginx
 
-# Runs INSIDE the Debian 12 container: generate the gateway's own site with
+# Runs INSIDE the Debian container: generate the gateway's own site with
 # deploy.sh (TLS, self-signed) in front of a Miniserver emulator that sends
 # its own X-Frame-Options / X-XSS-Protection, like the real one.
 t_nginx_container_setup() {
@@ -532,16 +550,16 @@ aa_summary() {  # one line per distinct event: verdict, operation, object, masks
 }
 
 t_nginx_apparmor() {
-    section "nginx-extras (Debian 12) — proxied headers + AppArmor profile, complain and enforce"
+    section "$CI_NGINX (Debian $CI_DEBIAN) — proxied headers + AppArmor profile, complain and enforce"
     command -v docker >/dev/null || { fail "docker missing"; return; }
     command -v apparmor_parser >/dev/null || { fail "apparmor_parser missing"; return; }
     [[ -e /sys/kernel/security/apparmor/profiles ]] || { fail "AppArmor not enabled on this kernel"; return; }
 
     docker rm -f "$CTR" >/dev/null 2>&1
     docker run -d --name "$CTR" --security-opt apparmor=unconfined -e CI=true \
-        -v "$REPO:/workspace:ro" -w /workspace debian:12 sleep infinity >/dev/null
-    docker exec "$CTR" sh -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nginx-extras curl procps openssl >/dev/null 2>&1' \
-        || { fail "could not install nginx-extras in the container"; return; }
+        -v "$REPO:/workspace:ro" -w /workspace "$CI_IMAGE" sleep infinity >/dev/null
+    docker exec "$CTR" sh -c "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $CI_NGINX curl procps openssl >/dev/null 2>&1" \
+        || { fail "could not install $CI_NGINX in the container"; return; }
     docker exec "$CTR" sh -c 'nginx -s quit 2>/dev/null; sleep 1; pkill -x nginx; true'
     docker exec "$CTR" bash /workspace/tests/host-integration.sh nginx-container-setup \
         || { fail "container nginx setup failed"; return; }
@@ -580,7 +598,7 @@ t_nginx_apparmor() {
     docker exec "$CTR" sh -c "cp /var/tmp/site.v4 $NGINX_SITE && nginx -s quit"
     sleep 1
 
-    # ── Fix 6: the profile under a real nginx-extras lifecycle
+    # ── Fix 6: the profile under a real nginx lifecycle ($CI_NGINX)
     sysctl -qw kernel.printk_ratelimit=0
     local new_profile="$REPO/apparmor/usr.sbin.nginx" old_profile
     old_profile=$(mktemp /var/tmp/usr.sbin.nginx.pre-fix.XXXXXX)
@@ -588,19 +606,19 @@ t_nginx_apparmor() {
     grep -vE '^[[:space:]]*(/usr/share/lua/\*\* r,|/usr/share/perl/\*\* r,|/sys/devices/system/node/|/run/nginx\.pid\.oldbin rw,)' "$new_profile" \
         | sed 's#^\([[:space:]]*\)/usr/sbin/nginx mrix,#\1/usr/sbin/nginx mr,#' > "$old_profile"
 
-    # Compile against Debian 12's own tunables/abstractions — the production
+    # Compile against the container release's own tunables/abstractions — the
     # gateway's — not the runner's (Ubuntu, newer AppArmor), which may grant
     # different paths and hide or add events.
-    local deb_aa=/var/tmp/debian12-apparmor.d
+    local deb_aa="/var/tmp/debian${CI_DEBIAN}-apparmor.d"
     local -a aa_base=()
     rm -rf "$deb_aa"
     if docker exec "$CTR" sh -c 'DEBIAN_FRONTEND=noninteractive apt-get install -y -qq apparmor >/dev/null 2>&1' \
         && docker cp "$CTR:/etc/apparmor.d" "$deb_aa" \
         && apparmor_parser -QTK --base "$deb_aa" "$new_profile"; then
         aa_base=(--base "$deb_aa")
-        note "runtime profiles compiled against Debian 12's abstractions ($deb_aa)"
+        note "runtime profiles compiled against Debian $CI_DEBIAN's abstractions ($deb_aa)"
     else
-        note "could not use Debian 12's abstractions — falling back to the runner's own"
+        note "could not use Debian $CI_DEBIAN's abstractions — falling back to the runner's own"
     fi
 
     local label rc events
@@ -615,11 +633,17 @@ t_nginx_apparmor() {
     else
         fail "nginx not attached to the profile ('$label') — runtime results below are meaningless"
     fi
+    # 2026-12: the controls reproduce what the 2026-10 soak saw on an
+    # nginx-extras gateway (lua / perl modules). With plain nginx (new
+    # installs) part of that surface is absent, so a silent control there is
+    # reported, not failed.
     if grep -q 'apparmor="ALLOWED"' <<<"$events"; then
         pass "control reproduces ALLOWED events with the pre-fix profile ($(grep -c 'apparmor="ALLOWED"' <<<"$events") lines):"
         aa_summary <<<"$events"
-    else
+    elif [[ "$CI_NGINX" == "nginx-extras" ]]; then
         fail "pre-fix profile produced no ALLOWED events — the control cannot show the fix"
+    else
+        note "control: the pre-fix profile logs nothing under plain nginx (the soak's events came from nginx-extras' modules)"
     fi
 
     # (a2) control: pre-fix profile ENFORCED — what opting into enforce would
@@ -630,10 +654,12 @@ t_nginx_apparmor() {
     events=$(aa_events)
     note "pre-fix profile, enforce: ${label//$'\n'/ } (lifecycle rc=$rc)"
     if grep -q 'apparmor="DENIED"' <<<"$events" || (( rc != 0 )); then
-        pass "control: the pre-fix profile in enforce mode denies nginx-extras (lifecycle rc=$rc):"
+        pass "control: the pre-fix profile in enforce mode denies $CI_NGINX (lifecycle rc=$rc):"
         aa_summary <<<"$events"
-    else
+    elif [[ "$CI_NGINX" == "nginx-extras" ]]; then
         fail "control: the pre-fix profile in enforce mode denied nothing"
+    else
+        note "control: the pre-fix profile in enforce mode denies nothing under plain nginx"
     fi
     docker exec "$CTR" sh -c 'pkill -x nginx; true'
 
@@ -676,7 +702,7 @@ t_nginx_apparmor() {
 APPSEC_CTR=loxprox-ci-appsec
 APPSEC_LOG=/var/log/nginx/appsec-detections.log
 
-# Runs INSIDE the Debian 12 container: the gateway's own site (deploy.sh,
+# Runs INSIDE the Debian container: the gateway's own site (deploy.sh,
 # ENABLE_APPSEC=true, the real AppSec include) in front of a Miniserver
 # stand-in, plus an AppSec stand-in on 127.0.0.1:7422 that answers the way
 # CrowdSec's AppSec component does — 403 + JSON body for a blocked request,
@@ -686,7 +712,19 @@ t_nginx_appsec_setup() {
     # shellcheck disable=SC2034  # consumed by deploy.sh's configure_nginx
     LOXONE_IP=127.0.0.1 LOXONE_PORT=8081 ENABLE_APPSEC=true APPSEC_MODE=enforce
     mkdir -p /etc/crowdsec/bouncers /var/log/nginx
-    printf 'api_key: ci-test-key\n' > /etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml.local
+    # 2026-12: where the AppSec include finds the firewall bouncer's key.
+    if [[ "${LOXPROX_CI_NGINX:-nginx-extras}" == "nginx" ]]; then
+        # A new install: packagecloud's crowdsec-firewall-bouncer-nftables
+        # writes the key into the main yaml; there is no .local override.
+        printf 'mode: nftables\napi_key: ci-test-key\n' > "$CROWDSEC_BOUNCER_CONF"
+        rm -f "$CROWDSEC_BOUNCER_CONF.local"
+    else
+        # An install from an earlier release: Debian's bouncer package left
+        # the placeholder in the main yaml and the key in the .local override.
+        # shellcheck disable=SC2016  # literal placeholders, as the package ships them
+        printf 'mode: ${BACKEND}\napi_key: ${API_KEY}\n' > "$CROWDSEC_BOUNCER_CONF"
+        printf 'api_key: ci-test-key\n' > "$CROWDSEC_BOUNCER_CONF.local"
+    fi
     cat > /etc/nginx/conf.d/ci-appsec-backends.conf <<'EMU'
 server {
     listen 127.0.0.1:8081;
@@ -705,7 +743,8 @@ server {
 EMU
     configure_nginx >/dev/null 2>&1 || { echo "configure_nginx failed"; nginx -t; exit 1; }
     configure_appsec_nginx >/dev/null 2>&1 || { echo "configure_appsec_nginx failed"; nginx -t; exit 1; }
-    grep -q 'X-Crowdsec-Appsec-Api-Key' "$NGINX_APPSEC_INCLUDE" || { echo "real AppSec include not written"; exit 1; }
+    grep -qE 'X-Crowdsec-Appsec-Api-Key[[:space:]]+"ci-test-key";' "$NGINX_APPSEC_INCLUDE" \
+        || { echo "real AppSec include not written with the bouncer key"; exit 1; }
     nginx -t || exit 1
     echo "container ready: template v$(_loxprox_site_marker_value "$_LOXPROX_SITE_VERSION_MARKER"), $(grep -c 'auth_request ' "$NGINX_SITE") auth_request locations"
 }
@@ -728,13 +767,14 @@ appsec_get() {  # appsec_get PATH → HTTP status of a request through the gatew
 }
 
 t_nginx_appsec() {
-    section "nginx-extras (Debian 12) — AppSec blocks reach appsec-detections.log"
+    section "$CI_NGINX (Debian $CI_DEBIAN) — AppSec blocks reach appsec-detections.log"
     command -v docker >/dev/null || { fail "docker missing"; return; }
     local code lines panel
     docker rm -f "$APPSEC_CTR" >/dev/null 2>&1
-    docker run -d --name "$APPSEC_CTR" -e CI=true -v "$REPO:/workspace:ro" -w /workspace debian:12 sleep infinity >/dev/null
-    docker exec "$APPSEC_CTR" sh -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nginx-extras curl procps >/dev/null 2>&1' \
-        || { fail "could not install nginx-extras in the container"; return; }
+    docker run -d --name "$APPSEC_CTR" -e CI=true -e LOXPROX_CI_NGINX="$CI_NGINX" \
+        -v "$REPO:/workspace:ro" -w /workspace "$CI_IMAGE" sleep infinity >/dev/null
+    docker exec "$APPSEC_CTR" sh -c "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $CI_NGINX curl procps >/dev/null 2>&1" \
+        || { fail "could not install $CI_NGINX in the container"; return; }
     docker exec "$APPSEC_CTR" sh -c 'nginx -s quit 2>/dev/null; sleep 1; pkill -x nginx; true'
     docker exec "$APPSEC_CTR" bash /workspace/tests/host-integration.sh nginx-appsec-setup \
         || { fail "container AppSec setup failed"; return; }
@@ -823,7 +863,7 @@ relay_results() {
 
 EDGE_CTR=loxprox-ci-edge
 
-# Runs INSIDE the Debian 12 container: the gateway's own site (deploy.sh) in
+# Runs INSIDE the Debian container: the gateway's own site (deploy.sh) in
 # mode $1 — tls (UNKNOWN_PATH_MODE=log), tls-deny (=deny) or plain — in front
 # of a Miniserver stand-in. LAN_SUBNET is 192.168.1.0/24, so requests to the
 # container's own eth0 address are "internet" (untrusted), loopback trusted.
@@ -880,22 +920,82 @@ edge_mode() {
         && docker exec "$EDGE_CTR" nginx -s reload && sleep 1
 }
 
+# 2026-12 (template v9, ADR 0007): the :1080 key-exchange groups. Where the
+# container's OpenSSL is 3.5+ (Debian 13) deploy.sh's probe passes and both
+# :1080 servers carry the X25519MLKEM768 line: a client offering only the
+# hybrid negotiates it, with SNI and without (the trap is the default server,
+# whose groups every handshake uses), and a classical client still gets
+# X25519. On OpenSSL 3.0 (Debian 12) the probe fails — the line would fail
+# nginx -t there — and the site carries no line. loxprox-tls.log records the
+# group either way.
+edge_tls_groups() {
+    local ossl lines out probe line code pq=0
+    local want='ssl_ecdh_curve      "X25519MLKEM768 / X25519:prime256v1:secp384r1";'
+    # s_client names the group "Negotiated TLS1.3 group" for a KEM and
+    # "Server/Peer Temp Key" for a classical key share (OpenSSL version-dependent).
+    local got_pq='(Negotiated TLS1\.3 group|(Server|Peer) Temp Key): X25519MLKEM768'
+    local got_x25519='(Negotiated TLS1\.3 group|(Server|Peer) Temp Key): X25519([, ]|$)'
+    local log_pq='sni="loxprox\.test" TLSv1\.3 (X25519MLKEM768|0x11ec) '
+    local log_x25519='sni="loxprox\.test" TLSv1\.3 X25519 '
+    ossl=$(docker exec "$EDGE_CTR" openssl version | awk '{print $2}')
+    [[ "$ossl" =~ ^3\.([5-9]|[1-9][0-9])\. || "$ossl" =~ ^[4-9]\. ]] && pq=1
+    lines=$(docker exec "$EDGE_CTR" grep -cF "$want" "$NGINX_SITE")
+    probe=$(docker exec "$EDGE_CTR" bash /workspace/tests/host-integration.sh nginx-pq-probe 2>&1 | grep -oE 'probe=(pass|fail)')
+    if (( pq )); then
+        [[ "$probe" == "probe=pass" ]] && pass "OpenSSL $ossl: deploy.sh's probe accepts the group line" \
+                                       || fail "OpenSSL $ossl: probe result '$probe' — expected probe=pass"
+        [[ "$lines" == "2" ]] && pass "OpenSSL $ossl: both :1080 servers (trap default + real) carry the hybrid group line" \
+                              || fail "OpenSSL $ossl: $lines of the 2 :1080 servers carry '$want'"
+        out=$(docker exec "$EDGE_CTR" sh -c 'timeout 10 openssl s_client -connect 127.0.0.1:1080 -servername loxprox.test -groups X25519MLKEM768 </dev/null 2>&1')
+        grep -qE "$got_pq" <<<"$out" && pass "real name: a client offering only X25519MLKEM768 negotiates it" \
+            || fail "real name, X25519MLKEM768 only: $(grep -m1 -E 'group:|Temp Key:|alert|error' <<<"$out")"
+        out=$(docker exec "$EDGE_CTR" sh -c 'timeout 10 openssl s_client -connect 127.0.0.1:1080 -groups X25519MLKEM768 </dev/null 2>&1')
+        grep -qE "$got_pq" <<<"$out" && pass "no SNI (the trap default server): X25519MLKEM768 negotiated as well" \
+            || fail "no SNI, X25519MLKEM768 only: $(grep -m1 -E 'group:|Temp Key:|alert|error' <<<"$out")"
+        out=$(docker exec "$EDGE_CTR" sh -c 'timeout 10 openssl s_client -connect 127.0.0.1:1080 -servername loxprox.test -groups X25519 </dev/null 2>&1')
+        grep -qE "$got_x25519" <<<"$out" && pass "a classical client (X25519 only) still connects with X25519" \
+            || fail "classical client: $(grep -m1 -E 'group:|Temp Key:|alert|error' <<<"$out")"
+    else
+        [[ "$probe" == "probe=fail" ]] && pass "OpenSSL $ossl (< 3.5): the group line fails nginx -t here, and the probe says so" \
+                                       || fail "OpenSSL $ossl: probe result '$probe' — expected probe=fail"
+        [[ "$lines" == "0" ]] && pass "OpenSSL $ossl (< 3.5): no group line — OpenSSL's default groups, TLS stays on" \
+                              || fail "OpenSSL $ossl: $lines group line(s) in a site this nginx cannot load"
+    fi
+    # The handshake log: one line per request on the real names.
+    code=$(edge_code --resolve loxprox.test:1080:127.0.0.1 https://loxprox.test:1080/jdev/cfg/api)
+    sleep 1
+    line=$(docker exec "$EDGE_CTR" sh -c 'tail -n 1 /var/log/nginx/loxprox-tls.log 2>/dev/null')
+    note "loxprox-tls.log (request HTTP $code): ${line:-<empty>}"
+    if (( pq )); then
+        [[ "$line" =~ $log_pq ]] && pass "loxprox-tls.log records TLSv1.3 with the hybrid group (curl's default on OpenSSL $ossl)" \
+                                 || fail "loxprox-tls.log line lacks the hybrid group: '$line'"
+    else
+        [[ "$line" =~ $log_x25519 ]] && pass "loxprox-tls.log records TLSv1.3 X25519" || fail "loxprox-tls.log line: '$line'"
+    fi
+}
+
+# Runs INSIDE the edge container: deploy.sh's own group probe, uncached.
+t_nginx_pq_probe() {
+    if _loxprox_tls_pq_probe; then echo "probe=pass"; else echo "probe=fail"; fi
+}
+
 t_nginx_edge() {
-    section "nginx-extras (Debian 12) — Host/SNI gate, path classes, limits, scrub, server_tokens (2026-10)"
+    section "$CI_NGINX (Debian $CI_DEBIAN) — Host/SNI gate, path classes, limits, scrub, server_tokens, TLS groups"
     command -v docker >/dev/null || { fail "docker missing"; return; }
     local trap=/var/log/nginx/loxprox-trap.log unknown=/var/log/nginx/loxprox-unknown.log access=/var/log/nginx/loxone-access.log
     local ip code before after hdrs p n last
     docker rm -f "$EDGE_CTR" >/dev/null 2>&1
     # NET_ADMIN: more source addresses on the container's own lo (its
     # network namespace only): TRAP_EXEMPT_IPS, whitelist-only, TRUSTED_SOURCES.
-    docker run -d --name "$EDGE_CTR" --cap-add NET_ADMIN -e CI=true -v "$REPO:/workspace:ro" -w /workspace debian:12 sleep infinity >/dev/null
-    docker exec "$EDGE_CTR" sh -c 'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nginx-extras curl procps openssl iproute2 >/dev/null 2>&1' \
-        || { fail "could not install nginx-extras in the container"; docker rm -f "$EDGE_CTR" >/dev/null 2>&1; return; }
+    docker run -d --name "$EDGE_CTR" --cap-add NET_ADMIN -e CI=true -v "$REPO:/workspace:ro" -w /workspace "$CI_IMAGE" sleep infinity >/dev/null
+    docker exec "$EDGE_CTR" sh -c "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $CI_NGINX curl procps openssl iproute2 >/dev/null 2>&1" \
+        || { fail "could not install $CI_NGINX in the container"; docker rm -f "$EDGE_CTR" >/dev/null 2>&1; return; }
+    note "$(docker exec "$EDGE_CTR" nginx -V 2>&1 | sed -n '1,3p' | tr '\n' ' ')"
     docker exec "$EDGE_CTR" sh -c 'ip addr add 198.51.100.10/32 dev lo && ip addr add 203.0.113.10/32 dev lo' \
         || { fail "could not add the test source addresses to lo"; docker rm -f "$EDGE_CTR" >/dev/null 2>&1; return; }
     docker exec "$EDGE_CTR" sh -c 'nginx -s quit 2>/dev/null; sleep 1; pkill -x nginx; true'
     if docker exec "$EDGE_CTR" bash /workspace/tests/host-integration.sh nginx-edge-setup tls; then
-        pass "nginx -t accepts the v8 site with the TLS block, both trap servers and the exempt geo"
+        pass "nginx -t accepts the v9 site with the TLS block, both trap servers and the exempt geo"
     else
         fail "edge setup (tls) failed"; docker rm -f "$EDGE_CTR" >/dev/null 2>&1; return
     fi
@@ -918,6 +1018,8 @@ t_nginx_edge() {
     [[ "$code" == "200" ]] && pass "real name (TLS_DOMAIN) proxied (HTTP 200)" || fail "real name: HTTP $code"
     code=$(edge_code --resolve alt.loxprox.test:1080:127.0.0.1 https://alt.loxprox.test:1080/jdev/cfg/api)
     [[ "$code" == "200" ]] && pass "EXTRA_SERVER_NAMES name proxied" || fail "extra name: HTTP $code"
+
+    edge_tls_groups
     before=$(edge_lines "$trap")
     code=$(edge_code https://127.0.0.1:1080/)
     [[ "$code" == "000" ]] && pass "bare IP, no SNI: 444 (closed, no bytes)" || fail "bare IP over TLS: HTTP $code"
@@ -1029,7 +1131,7 @@ t_nginx_edge() {
     code=$(edge_code "${X[@]}" https://loxprox.test:1080/ci/unknown/path)
     sleep 1
     [[ "$code" == "200" ]] && pass "UNKNOWN_PATH_MODE=log: unknown path proxied" || fail "unknown (log mode): HTTP $code"
-    docker exec "$EDGE_CTR" sh -c "tail -1 $unknown" | grep -q '"GET /ci/unknown/path HTTP/1.1" 200' \
+    grep -q '"GET /ci/unknown/path HTTP/1.1" 200' < <(docker exec "$EDGE_CTR" sh -c "tail -1 $unknown") \
         && pass "…and written to the unknown log" || fail "unknown path not in the unknown log"
 
     # ── scrub: a token command never reaches a log in clear
@@ -1160,8 +1262,8 @@ t_nginx_edge() {
     docker rm -f "$EDGE_CTR" >/dev/null 2>&1
 }
 
-# Runs INSIDE a Debian 12 container with CAP_NET_ADMIN (its own network
-# namespace): deploy.sh's ruleset checked — and loaded — by Debian 12's nft.
+# Runs INSIDE a Debian 12 or 13 container with CAP_NET_ADMIN (its own network
+# namespace): deploy.sh's ruleset checked — and loaded — by that release's nft.
 t_nft_check_inner() {
     systemctl() { true; }
     local d
@@ -1193,15 +1295,15 @@ t_nft_check_inner() {
 }
 
 t_nft_check() {
-    section "nftables (Debian 12 nft 1.0.6) — generated ruleset (2026-10)"
+    section "nftables (Debian $CI_DEBIAN nft) — generated ruleset (2026-10)"
     command -v docker >/dev/null || { fail "docker missing"; return; }
-    relay_results < <(docker run --rm --cap-add NET_ADMIN -e CI=true -v "$REPO:/workspace:ro" -w /workspace debian:12 bash -c '
+    relay_results < <(docker run --rm --cap-add NET_ADMIN -e CI=true -v "$REPO:/workspace:ro" -w /workspace "$CI_IMAGE" bash -c '
         apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nftables >/dev/null 2>&1 || { echo "  ✗ nftables install failed"; exit 0; }
         nft --version
         bash /workspace/tests/host-integration.sh nft-check-inner' 2>&1)
 }
 
-# Runs INSIDE a Debian 12 container: unattended-upgrades' own matcher against
+# Runs INSIDE a Debian 12 or 13 container: unattended-upgrades' own matcher against
 # the generated config and the container's real apt sources, and sshd -t / -T
 # against the generated drop-in.
 t_debian12_host_inner() {
@@ -1215,8 +1317,11 @@ t_debian12_host_inner() {
         ok*) pass "unattended-upgrades' matcher: main + security accepted, CrowdSec repo rejected, live security files matched ($out)" ;;
         *)   fail "unattended-upgrades origin check: $out" ;;
     esac
-    out=$(unattended-upgrade --dry-run -d 2>&1 | grep -m1 'Allowed origins are' || true)
-    grep -q 'codename=bookworm-security,label=Debian-Security' <<<"$out" \
+    out=$(unattended-upgrade --dry-run -d 2>&1 | awk '/Allowed origins are/ && !n++' || true)
+    # The container's own release (bookworm or trixie), not a hard-coded one.
+    local codename
+    codename=$(awk -F= '$1 == "VERSION_CODENAME" {gsub(/"/, "", $2); print $2}' /etc/os-release)
+    grep -qF "codename=${codename:-unknown}-security,label=Debian-Security" <<<"$out" \
         && pass "unattended-upgrade --dry-run reads the patterns: ${out#*: }" || fail "dry run: '${out:-no Allowed origins line}'"
 
     ssh-keygen -A >/dev/null 2>&1
@@ -1254,9 +1359,9 @@ t_debian12_host_inner() {
 }
 
 t_debian12_host() {
-    section "Debian 12 — unattended-upgrades origins + sshd drop-in (2026-10)"
+    section "Debian $CI_DEBIAN — unattended-upgrades origins + sshd drop-in (2026-10)"
     command -v docker >/dev/null || { fail "docker missing"; return; }
-    relay_results < <(docker run --rm -e CI=true -v "$REPO:/workspace:ro" -w /workspace debian:12 bash -c '
+    relay_results < <(docker run --rm -e CI=true -v "$REPO:/workspace:ro" -w /workspace "$CI_IMAGE" bash -c '
         apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq unattended-upgrades python3-apt lsb-release openssh-server sudo >/dev/null 2>&1 \
             || { echo "  ✗ package install failed"; exit 0; }
         bash /workspace/tests/host-integration.sh debian12-host-inner' 2>&1)
@@ -1453,7 +1558,7 @@ t_crowdsec_hubupdate() {
     [[ "$(readlink "/etc/systemd/system/$unit")" == /dev/null ]] \
         && pass "persistent mask: /etc/systemd/system/$unit → /dev/null" || fail "no persistent mask link: $(ls -l "/etc/systemd/system/$unit" 2>&1)"
     systemctl is-active --quiet "$unit" && fail "$unit is still active (scheduled)" || pass "$unit stopped — no longer scheduled"
-    if systemctl is-failed --quiet "$unit" || systemctl --failed --no-legend --plain 2>/dev/null | grep -q "^$unit"; then
+    if systemctl is-failed --quiet "$unit" || grep -q "^$unit" < <(systemctl --failed --no-legend --plain 2>/dev/null); then
         fail "$unit is in failed state after the first mask of an active timer: $(systemctl is-failed "$unit" 2>&1)"
     else
         pass "$unit not failed after first mask of an active timer"
@@ -1980,7 +2085,7 @@ EOF
     cp -a "$acq/setup.nginx.yaml.loxprox-disabled" "$RT_W/disabled.copy" 2>/dev/null
     if cs_configure ban && [[ ! -e "$acq/setup.nginx.yaml" && ! -e "$acq/setup.sshd.yaml" ]] \
             && cmp -s "$RT_W/disabled.copy" "$acq/setup.nginx.yaml.loxprox-disabled" \
-            && ! tail -c +$((logoff + 1)) "$LOG_FILE" | grep -qE 'Disabled .*setup\.|left in place'; then
+            && ! grep -qE 'Disabled .*setup\.|left in place' < <(tail -c +$((logoff + 1)) "$LOG_FILE"); then
         pass "a second deploy run changes nothing (idempotent)"
     else
         fail "second deploy run: acquis.d: $(cd "$acq" && ls | tr '\n' ' '); log: $(tail -c +$((logoff + 1)) "$LOG_FILE" | grep -E 'setup\.' | tr '\n' ' ' | cut -c1-300)"
@@ -2022,6 +2127,7 @@ for s in "$@"; do
         nginx-appsec-v4)           t_nginx_appsec_v4; exit $? ;;
         nginx-edge)                t_nginx_edge ;;
         nginx-edge-setup)          t_nginx_edge_setup "${2:-tls}"; exit $? ;;
+        nginx-pq-probe)            t_nginx_pq_probe; exit 0 ;;
         nft-check)                 t_nft_check ;;
         nft-check-inner)           t_nft_check_inner; exit $(( FAILED > 0 )) ;;
         debian12-host)             t_debian12_host ;;

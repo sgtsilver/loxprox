@@ -4,6 +4,108 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+Debian 13 (Trixie) is now a supported target next to Debian 12, and on
+Debian 13 the gateway's `:1080` prefers the post-quantum hybrid key exchange
+`X25519MLKEM768`. Decision record: `docs/adr/0007-debian-13-and-post-quantum-tls.md`.
+
+### Upgrade notes for an existing Debian 12 gateway
+
+Run `sudo bash deploy.sh` as usual. On its first run it:
+
+- rewrites `/etc/apt/sources.list.d/crowdsec.list` from the `debian bookworm`
+  suite to packagecloud's `any any main` suite (only if the file holds exactly
+  the line an earlier `deploy.sh` wrote — anything else is left alone with a
+  warning) and adds `/etc/apt/preferences.d/loxprox-crowdsec`;
+- replaces Debian's `crowdsec-firewall-bouncer` (0.0.25) with packagecloud's
+  `crowdsec-firewall-bouncer-nftables`, keeping the bouncer config and its
+  API key, then **removes** (not purges) Debian's package. The bouncer
+  restarts once; nothing has to be re-registered. If the removal fails, the
+  deploy says so: run `sudo apt-get remove crowdsec-firewall-bouncer` —
+  **never `purge`**, which deletes the API key file and unregisters the
+  bouncer;
+- regenerates the nginx site once (template v9). The result is the same as
+  before on Debian 12: OpenSSL 3.0 gets no `ssl_ecdh_curve` line.
+
+`nginx-extras` stays installed; the gateway no longer needs it. Removing it
+is optional: `sudo apt-get remove nginx-extras && sudo apt-get install nginx`,
+then `sudo nginx -t && sudo systemctl reload nginx`.
+
+After an in-place upgrade to Debian 13, run `sudo bash deploy.sh` again: the
+TLS probe now passes and the site regenerates with the hybrid group.
+
+### Added
+
+- **Debian 13 support.** The OS gate parses `ID` / `VERSION_ID` from
+  `/etc/os-release` and accepts Debian 12 and 13 silently; any other OS still
+  gets a warning and the deploy continues. The old check grepped for
+  `bookworm|12` and matched unrelated fields. Same gate in
+  `tunnel-relay/install-relay.sh`.
+- **Post-quantum TLS on `:1080`.** A deploy-time probe runs `nginx -t` on a
+  throwaway config with
+  `ssl_ecdh_curve "X25519MLKEM768 / X25519:prime256v1:secp384r1";`. Only if
+  nginx accepts it (OpenSSL ≥ 3.5, Debian 13) is the line written — into both
+  `:1080` servers, because OpenSSL takes the groups from the default server
+  (the scanner trap), not from the server SNI selects. On OpenSSL 3.0 nothing
+  is written, so `nginx -t` can never fail on it and `:1080` can never fall
+  back to plain HTTP because of it. The probe result is part of the site's
+  render fingerprint; site template v9.
+- **`/var/log/nginx/loxprox-tls.log`** — one line per TLS request to the real
+  host: time, client, SNI, protocol, `$ssl_curve`, cipher. Rotated after
+  14 days, not read by CrowdSec; the access-log format CrowdSec, the Panel and
+  the monitor parse is unchanged.
+- `test-gateway.sh` checks on OpenSSL ≥ 3.5 that both `:1080` servers carry
+  the group line and that `openssl s_client -groups X25519MLKEM768` against
+  `:1080` with the real SNI negotiates it; on OpenSSL 3.0 it skips with a note.
+- CI runs the container tests on `debian:12` and `debian:13` (config
+  generation, logrotate, `apparmor_parser`, nginx under the profile, the
+  edge/TLS tests including the negotiated group, nftables / u-u / sshd host
+  checks). The Debian 12 jobs keep their names; Debian 12 with `nginx-extras`
+  stays as the legacy-install case.
+
+### Changed
+
+- **CrowdSec repository: packagecloud's `any any main` suite** on both
+  releases (packagecloud has no `trixie` suite). An apt pin keeps Debian's own
+  `crowdsec` (1.4.6, no AppSec) and `crowdsec-firewall-bouncer` out for good.
+  Same in `tunnel-relay/install-relay.sh` and the reference
+  `phase2-gateway/install-gateway.sh`.
+- **New installs get Debian's plain `nginx`** instead of
+  `nginx nginx-extras`. The gateway uses only built-in modules (`ssl`,
+  `realip`, `auth_request`, `limit_req`, `limit_conn`, `map`, `geo`). The
+  AppArmor profile keeps the Lua / Perl rules for hosts that still load them.
+- The AppSec include reads the bouncer API key from `.yaml.local` and, if
+  that has none, from the main bouncer YAML (where packagecloud's package
+  writes it). `SECURITY.md`'s key-rotation step names both files.
+- The unattended-upgrades origin check in `test-gateway.sh` models the
+  packagecloud `any` suite; `tests/host-integration.sh` reads the security
+  codename from the container instead of hard-coding `bookworm-security`.
+
+### Fixed
+
+- **The firewall bouncer was Debian's 0.0.25, not packagecloud's.**
+  `deploy.sh` installed `crowdsec-firewall-bouncer`, a name packagecloud does
+  not carry (its package is `crowdsec-firewall-bouncer-nftables`), so apt
+  silently took Debian's old build. It now installs the `-nftables` package
+  and migrates existing installs as described above.
+- **Fresh installs aborted at the CrowdSec key check.** The sanity check ran
+  `gpg --dry-run --import`, which gnupg 2.4 (Debian 13) fails with exit code 2
+  when root has no `~/.gnupg` yet — "Downloaded CrowdSec GPG key is invalid"
+  for a valid key. Every gpg call that reads the key (sanity check,
+  fingerprint extraction, dearmor into the apt keyring) now runs in a
+  throwaway `GNUPGHOME`, and the check looks for a `pub:` record instead of
+  trusting gpg's exit code. Same in `tunnel-relay/install-relay.sh`.
+- **The AppArmor nginx profile was never loaded on a stock Debian host, while
+  the deploy reported it loaded.** Debian 12 and 13 ship `apparmor` but not
+  `apparmor-utils`; `deploy.sh` installed the utils only together with a
+  missing `apparmor`, so `aa-complain` was "command not found", the failure
+  was ignored and the deploy printed `[OK] … COMPLAIN mode`. The utils are now
+  installed whenever `aa-complain` or `aa-enforce` is missing, a failing
+  `aa-complain` / `aa-enforce` is reported, and the mode is read back from
+  `/sys/kernel/security/apparmor/profiles` before anything is reported as
+  OK. If `aa-complain` fails, the profile is removed from `/etc/apparmor.d`
+  again, because without the flag `aa-complain` writes, the next boot would
+  load it in enforce mode.
+
 ## [3.0.0] — 2026-11-21
 
 The theme of this release: **scanner elimination — much longer bans and much

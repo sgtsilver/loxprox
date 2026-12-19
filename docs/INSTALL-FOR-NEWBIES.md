@@ -22,10 +22,10 @@ Internet  →  your router  →  LoxProx gateway  →  your Loxone Miniserver
 
 ## What you'll need
 
-- **A little computer to run it on.** LoxProx is built and tested on **Debian 12** running in a **virtual machine**. Pick whichever of these you already have (details in [Step 1](#step-1--get-a-little-computer-for-it)):
+- **A little computer to run it on.** LoxProx is built and tested on **Debian 12 or Debian 13** running in a **virtual machine**. Pick whichever of these you already have (details in [Step 1](#step-1--get-a-little-computer-for-it)):
   - a **virtual machine** on a Proxmox/home-server box (the tested setup), or
-  - any **old mini-PC or laptop** you can wipe and install Debian 12 on, or
-  - a **Raspberry Pi** with a 64-bit, Debian 12-based system — possible, but not tested by the project.
+  - any **old mini-PC or laptop** you can wipe and install Debian 13 on, or
+  - a **Raspberry Pi** with a 64-bit system based on Debian 12 or 13 — possible, but not tested by the project.
 - **Your Miniserver's details** — we have a tool that finds these for you, so don't worry if you don't know them yet.
 - **About 30–45 minutes** and your beverage of choice. (If that beverage is alcoholic, maybe save the round for *after* you're done — you'll want a clear head while you rewire how your home talks to the internet.)
 - That's it. You do **not** need to be a programmer.
@@ -38,15 +38,15 @@ A note on size: 1 CPU and **1 GB of RAM** is the minimum; **2 CPU / 2 GB** is co
 
 ## Step 1 — Get a little computer for it
 
-You just need *something* running **Debian 12** (a popular, free, rock-solid version of Linux). Debian 12 is what LoxProx is built and tested on; newer releases (Debian 13) are untested. Choose the path that matches what you have:
+You just need *something* running **Debian 13** or **Debian 12** (a popular, free, rock-solid version of Linux). Both are supported; for a new setup take **Debian 13** — the current release, and the one where LoxProx's HTTPS also uses the newest, quantum-resistant key exchange. Choose the path that matches what you have:
 
-- **You have a Proxmox or other home server →** create a new VM, give it 1–2 CPUs, 1–2 GB RAM, ~5 GB disk, and install Debian 12 on it. (Proxmox even has a "Debian 12" template.) This is the tested setup.
-- **You have an old PC/laptop →** download Debian 12 from [debian.org](https://www.debian.org/distrib/), write it to a USB stick, and install it. The Debian installer holds your hand the whole way.
-- **You have a Raspberry Pi →** it can work, but the project has not tested it. Use a **64-bit** system based on Debian 12 (Bookworm). The current Raspberry Pi OS is based on a newer Debian (13) and is untested. Flash it with the official [Raspberry Pi Imager](https://www.raspberrypi.com/software/) and expect to do a little extra troubleshooting.
+- **You have a Proxmox or other home server →** create a new VM, give it 1–2 CPUs, 1–2 GB RAM, ~5 GB disk, and install Debian 13 on it. (Proxmox even has ready-made Debian templates.) This is the tested setup.
+- **You have an old PC/laptop →** download Debian 13 from [debian.org](https://www.debian.org/distrib/), write it to a USB stick, and install it. The Debian installer holds your hand the whole way.
+- **You have a Raspberry Pi →** it can work, but the project has not tested it. Use a **64-bit** system based on Debian 12 (Bookworm) or Debian 13 (Trixie). The current Raspberry Pi OS (Debian 13-based) has not been tested with LoxProx. Flash it with the official [Raspberry Pi Imager](https://www.raspberrypi.com/software/) and expect to do a little extra troubleshooting.
 
 When you install, just accept the defaults. The only thing to remember: **write down the username and password you create.**
 
-> Don't have any of these? A small VM on a home server or an old mini-PC with Debian 12 is the friendliest way in.
+> Don't have any of these? A small VM on a home server or an old mini-PC with Debian 13 is the friendliest way in.
 
 ## Step 2 — Get to the "terminal"
 
