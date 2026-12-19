@@ -65,20 +65,28 @@ jobs:
       - name: Run portable shell unit tests
         run: bash tests/run-tests.sh shell
 
+  # 2026-12 (ADR 0007): Debian 12 and Debian 13 are both supported targets.
+  # Required checks are matched by job name, so the Debian 12 leg keeps the
+  # name branch protection already lists; the Debian 13 leg gets its own.
   integration-test:
+    name: ${{ matrix.debian == '12' && 'integration-test' || format('integration-test (Debian {0})', matrix.debian) }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        debian: ['12', '13']
     steps:
       - uses: actions/checkout@v7
 
-      - name: Integration test — config generation in Debian 12 container
+      - name: Integration test — config generation in a Debian ${{ matrix.debian }} container
         run: |
           set -e
-          docker run --rm -v "$PWD:/workspace" -w /workspace debian:12 bash -c '
+          docker run --rm -v "$PWD:/workspace" -w /workspace debian:${{ matrix.debian }} bash -c '
             set -euo pipefail
             apt-get update -qq
             apt-get install -y -qq curl gnupg nginx nftables bc jq > /dev/null 2>&1 || true
 
-            echo "=== Running portable unit tests inside Debian 12 ==="
+            echo "=== Running portable unit tests inside Debian ${{ matrix.debian }} ==="
             bash tests/run-tests.sh
 
             echo ""
@@ -184,14 +192,18 @@ jobs:
         run: sudo CI=true bash tests/host-integration.sh cron journald auditd panel-job install-dir launch-env panel-stop
 
   logrotate-debian12:
-    name: Host integration — logrotate + cron unit (Debian 12)
+    name: Host integration — logrotate + cron unit (Debian ${{ matrix.debian }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        debian: ['12', '13']
     steps:
       - uses: actions/checkout@v7
 
-      - name: Debian 12 logrotate with the stock nginx stanza present
+      - name: Debian ${{ matrix.debian }} logrotate with the stock nginx stanza present
         run: |
-          docker run --rm -e CI=true -v "$PWD:/workspace" -w /workspace debian:12 bash -c '
+          docker run --rm -e CI=true -v "$PWD:/workspace" -w /workspace debian:${{ matrix.debian }} bash -c '
             set -e
             apt-get update -qq
             DEBIAN_FRONTEND=noninteractive apt-get install -y -qq logrotate nginx cron > /dev/null 2>&1
@@ -205,9 +217,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: apparmor_parser (Debian 12's parser + abstractions) accepts the profile
+      - name: apparmor_parser (Debian 12's and 13's parser + abstractions) accepts the profile
         run: |
-          docker run --rm -v "$PWD:/workspace:ro" -w /workspace debian:12 bash -c '
+          for rel in 12 13; do
+          echo "--- debian:$rel"
+          docker run --rm -v "$PWD:/workspace:ro" -w /workspace "debian:$rel" bash -c '
             set -e
             apt-get update -qq
             DEBIAN_FRONTEND=noninteractive apt-get install -y -qq apparmor > /dev/null 2>&1
@@ -223,32 +237,62 @@ jobs:
             fi
             echo "OK: parser rejects a broken copy"
           '
+          done
 
       - name: apparmor_parser (runner kernel) accepts the profile
         run: sudo apparmor_parser -QTK apparmor/usr.sbin.nginx && echo "OK"
 
-      - name: nginx-extras (Debian 12) — profile complain/enforce, headers, AppSec detection log
-        run: sudo CI=true bash tests/host-integration.sh nginx-apparmor nginx-appsec
+      # An install from an earlier release: nginx-extras on Debian 12. Kept
+      # as the legacy case — the controls need its lua / perl modules.
+      - name: nginx-extras (Debian 12, legacy install) — profile complain/enforce, headers, AppSec detection log
+        run: sudo CI=true LOXPROX_CI_DEBIAN=12 LOXPROX_CI_NGINX=nginx-extras bash tests/host-integration.sh nginx-apparmor nginx-appsec
+
+  # 2026-12: what deploy.sh installs now — Debian's plain nginx — on both releases.
+  apparmor-nginx-plain:
+    name: AppArmor profile — plain nginx runtime, proxied headers, AppSec log (Debian ${{ matrix.debian }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        debian: ['12', '13']
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: nginx (Debian ${{ matrix.debian }}) — profile complain/enforce, headers, AppSec key from the main bouncer yaml
+        run: sudo CI=true LOXPROX_CI_DEBIAN=${{ matrix.debian }} LOXPROX_CI_NGINX=nginx bash tests/host-integration.sh nginx-apparmor nginx-appsec
 
   # 2026-10 breach hardening: the edge, the firewall, the host config and the
   # CrowdSec ban configuration against the real programs.
+  # 2026-12: also the TLS groups — X25519MLKEM768 on Debian 13 (OpenSSL 3.5),
+  # no group line on Debian 12 (OpenSSL 3.0).
   edge-nginx:
-    name: Host integration — Host/SNI gate, path classes, limits (nginx-extras, Debian 12)
+    name: Host integration — Host/SNI gate, path classes, limits, TLS groups (${{ matrix.nginx }}, Debian ${{ matrix.debian }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { debian: '12', nginx: nginx-extras }
+          - { debian: '12', nginx: nginx }
+          - { debian: '13', nginx: nginx }
     steps:
       - uses: actions/checkout@v7
 
-      - name: Gateway site + TLS block + trap servers against a real nginx-extras
-        run: sudo CI=true bash tests/host-integration.sh nginx-edge
+      - name: Gateway site + TLS block + trap servers against a real ${{ matrix.nginx }} (Debian ${{ matrix.debian }})
+        run: sudo CI=true LOXPROX_CI_DEBIAN=${{ matrix.debian }} LOXPROX_CI_NGINX=${{ matrix.nginx }} bash tests/host-integration.sh nginx-edge
 
   debian12-host-config:
-    name: Host integration — nft -c, unattended-upgrades origins, sshd -t (Debian 12)
+    name: Host integration — nft -c, unattended-upgrades origins, sshd -t (Debian ${{ matrix.debian }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        debian: ['12', '13']
     steps:
       - uses: actions/checkout@v7
 
-      - name: nftables ruleset, u-u matcher, sshd drop-in in Debian 12 containers
-        run: sudo CI=true bash tests/host-integration.sh nft-check debian12-host
+      - name: nftables ruleset, u-u matcher, sshd drop-in in Debian ${{ matrix.debian }} containers
+        run: sudo CI=true LOXPROX_CI_DEBIAN=${{ matrix.debian }} bash tests/host-integration.sh nft-check debian12-host
 
   crowdsec-scenarios:
     name: Host integration — CrowdSec scenarios, profiles, retention, simulation, hub-update timer
@@ -267,13 +311,13 @@ jobs:
           curl -fsSL -o /tmp/crowdsec-gpgkey.asc https://packagecloud.io/crowdsec/crowdsec/gpgkey
           sudo install -d -m 0755 /etc/apt/keyrings
           sudo gpg --batch --yes --dearmor -o /etc/apt/keyrings/crowdsec-archive-keyring.gpg /tmp/crowdsec-gpgkey.asc
-          . /etc/os-release
-          echo "deb [signed-by=/etc/apt/keyrings/crowdsec-archive-keyring.gpg] https://packagecloud.io/crowdsec/crowdsec/ubuntu ${VERSION_CODENAME} main" \
+          # 2026-12: the distro-agnostic "any" suite deploy.sh uses (ADR 0007).
+          echo "deb [signed-by=/etc/apt/keyrings/crowdsec-archive-keyring.gpg] https://packagecloud.io/crowdsec/crowdsec/any any main" \
             | sudo tee /etc/apt/sources.list.d/crowdsec.list >/dev/null
           sudo apt-get update -qq
           # Exact upstream version only (1.8.1 or a 1.8.1-<build> package revision,
           # never 1.8.10) — no silent fallback to whatever is newest.
-          # madison lines: "  crowdsec | 1.8.1 | https://packagecloud.io/... noble/main amd64 Packages"
+          # madison lines: "  crowdsec | 1.8.1 | https://packagecloud.io/crowdsec/crowdsec/any any/main amd64 Packages"
           avail=$(apt-cache madison crowdsec 2>&1) || true
           ver=$(awk -v want="$CROWDSEC_CI_VERSION" '
             $1 == "crowdsec" && $2 == "|" {
@@ -283,7 +327,7 @@ jobs:
               }
             }' <<<"$avail")
           if [[ -z "$ver" ]]; then
-            echo "::error::crowdsec $CROWDSEC_CI_VERSION is not in the packagecloud repository for ${VERSION_CODENAME}. Available:"
+            echo "::error::crowdsec $CROWDSEC_CI_VERSION is not in the packagecloud repository (any suite). Available:"
             printf '%s\n' "${avail:-<none>}"
             exit 1
           fi

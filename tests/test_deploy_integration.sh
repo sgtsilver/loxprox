@@ -79,6 +79,11 @@ export LOXPROX_DEPLOY_DIR="$MOCK_ROOT/opt/loxprox/deploy"
 export LOXPROX_INSTALL_DIR="$MOCK_ROOT/opt/loxprox"
 export SYSTEMD_UNIT_DIR="$MOCK_ROOT/etc/systemd/system"
 export LOXPROX_STRAY_ACME_HOME="$MOCK_ROOT/stray-acme-home"
+# 2026-12 (ADR 0007): CrowdSec apt source, pin and bouncer config
+export CROWDSEC_APT_LIST="$MOCK_ROOT/etc/apt/sources.list.d/crowdsec.list"
+export CROWDSEC_APT_KEYRING="$MOCK_ROOT/etc/apt/keyrings/crowdsec-archive-keyring.gpg"
+export CROWDSEC_APT_PIN="$MOCK_ROOT/etc/apt/preferences.d/loxprox-crowdsec"
+export CROWDSEC_BOUNCER_CONF="$MOCK_ROOT/etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml"
 
 mkdir -p "$MOCK_ROOT"/{etc/nginx/sites-available,etc/nginx/sites-enabled,etc/nginx/conf.d,etc/crowdsec/acquis.d,etc/crowdsec/parsers/s02-enrich,etc/sysctl.d,etc/logrotate.d,etc/loxprox,etc/systemd/system,etc/cron.d,opt/loxprox,var/log,root}
 
@@ -498,6 +503,7 @@ test_setup_logrotate() {
     if grep -q "appsec-detections.log" "$LOGROTATE_CONF"; then pass "appsec log in logrotate"; else fail "appsec log missing from logrotate"; fi
     # 2026-10: access + trap + trap-hosts + unknown logs 90 days, error + AppSec
     # 14 days; every file named once (no loxone-*.log glob claiming access.log twice).
+    # 2026-12: the TLS handshake log (loxprox-tls.log) joins the 14-day stanza.
     local stanzas
     stanzas=$(awk '
         /^[^ \t{}].*\.log/ { files = files " " $1; next }
@@ -506,8 +512,8 @@ test_setup_logrotate() {
         /^\}/              { print rot ":" files; files = ""; rot = "" }' "$LOGROTATE_CONF")
     grep -qx '90: /var/log/nginx/loxone-access.log /var/log/nginx/loxprox-trap.log /var/log/nginx/loxprox-trap-hosts.log /var/log/nginx/loxprox-unknown.log' <<<"$stanzas" \
         && pass "access + trap + trap-hosts + unknown logs rotated daily, kept 90 days" || fail "90-day stanza wrong: $stanzas"
-    grep -qx '14: /var/log/nginx/loxone-error.log /var/log/nginx/appsec-detections.log' <<<"$stanzas" \
-        && pass "error + AppSec detection logs kept 14 days" || fail "14-day stanza wrong: $stanzas"
+    grep -qx '14: /var/log/nginx/loxone-error.log /var/log/nginx/appsec-detections.log /var/log/nginx/loxprox-tls.log' <<<"$stanzas" \
+        && pass "error + AppSec detection + TLS handshake logs kept 14 days" || fail "14-day stanza wrong: $stanzas"
     grep -q 'loxone-\*\.log' "$LOGROTATE_CONF" && fail "loxone-*.log glob still present (double claim)" || pass "no overlapping loxone-*.log glob"
     [[ "$(grep -c 'compress$' "$LOGROTATE_CONF")" -ge 2 ]] && pass "both stanzas compress" || fail "a stanza does not compress"
 }
@@ -2055,7 +2061,7 @@ test_apt_lock_wait() {
     # A real deploy step: nginx not installed → update + install, both waiting.
     : > "$calls"
     install_nginx >/dev/null 2>&1
-    [[ "$(cat "$calls")" == $'-o DPkg::Lock::Timeout=300 update -q\n-o DPkg::Lock::Timeout=300 install -y nginx nginx-extras' ]] \
+    [[ "$(cat "$calls")" == $'-o DPkg::Lock::Timeout=300 update -q\n-o DPkg::Lock::Timeout=300 install -y nginx' ]] \
         && pass "install_nginx: update and install both carry the lock timeout" || fail "install_nginx apt calls: $(tr '\n' ';' < "$calls")"
 
     # update: the lists lock is not covered by DPkg::Lock::Timeout — retried.
@@ -2169,7 +2175,7 @@ test_breach_nginx_classes() {
     UNKNOWN_PATH_MODE=log REMOTE_ADMIN_PATHS=deny configure_nginx >/dev/null 2>&1
     grep -qx 'server_tokens off;' "$NGINX_SITE" && pass "server_tokens off at http level" || fail "server_tokens off missing"
     grep -qx 'variables_hash_max_size 2048;' "$NGINX_SITE" && pass "variables_hash_max_size 2048 at http level" || fail "variables_hash_max_size missing"
-    grep -q "^# LOXPROX-SITE-TEMPLATE-VERSION: 8$" "$NGINX_SITE" && pass "site template v8" || fail "site template not v8"
+    grep -q "^# LOXPROX-SITE-TEMPLATE-VERSION: 9$" "$NGINX_SITE" && pass "site template v9" || fail "site template not v9"
 
     # Trusted sources: loopback, LAN_SUBNET, TRUSTED_SOURCES — deduplicated.
     local geo
@@ -3236,6 +3242,220 @@ test_breach_probes() {
     unset MOCK_HTTPS MOCK_HTTP NGINX_LOCAL NGINX_PROBE_PATH
 }
 
+# ── 2026-12: Debian 13, CrowdSec "any" suite, post-quantum TLS (ADR 0007) ────
+
+test_os_gate() {
+    echo ""
+    echo "━━━ OS gate — Debian 12 and 13 supported (2026-12) ━━━"
+    local f="$MOCK_ROOT/os-release" id
+    printf '%s\n' 'PRETTY_NAME="Debian GNU/Linux 12 (bookworm)"' 'NAME="Debian GNU/Linux"' 'VERSION_ID="12"' \
+        'VERSION="12 (bookworm)"' 'VERSION_CODENAME=bookworm' 'ID=debian' > "$f"
+    id=$(LOXPROX_OS_RELEASE="$f" _loxprox_os_id)
+    [[ "$id" == "debian 12" ]] && LOXPROX_OS_RELEASE="$f" _loxprox_os_supported \
+        && pass "Debian 12 (bookworm): '$id', supported" || fail "Debian 12: '$id'"
+    printf '%s\n' 'PRETTY_NAME="Debian GNU/Linux 13 (trixie)"' 'NAME="Debian GNU/Linux"' 'VERSION_ID="13"' \
+        'VERSION="13 (trixie)"' 'VERSION_CODENAME=trixie' 'DEBIAN_VERSION_FULL=13.2' 'ID=debian' > "$f"
+    id=$(LOXPROX_OS_RELEASE="$f" _loxprox_os_id)
+    [[ "$id" == "debian 13" ]] && LOXPROX_OS_RELEASE="$f" _loxprox_os_supported \
+        && pass "Debian 13 (trixie): '$id', supported" || fail "Debian 13: '$id'"
+    printf '%s\n' 'PRETTY_NAME="Ubuntu 24.04.1 LTS"' 'NAME="Ubuntu"' 'VERSION_ID="24.04"' 'ID=ubuntu' 'ID_LIKE=debian' > "$f"
+    LOXPROX_OS_RELEASE="$f" _loxprox_os_supported && fail "Ubuntu accepted as supported" || pass "Ubuntu 24.04: warned, not supported"
+    # Debian testing has no VERSION_ID; Debian 11 has a "1" but not 12/13.
+    printf '%s\n' 'PRETTY_NAME="Debian GNU/Linux forky/sid"' 'VERSION_CODENAME=forky' 'ID=debian' > "$f"
+    LOXPROX_OS_RELEASE="$f" _loxprox_os_supported && fail "Debian testing accepted" || pass "Debian testing (no VERSION_ID): not supported"
+    printf '%s\n' 'PRETTY_NAME="Debian GNU/Linux 11 (bullseye)"' 'VERSION_ID="11"' 'VERSION="11 (bullseye)"' 'ID=debian' \
+        'BUG_REPORT_URL="https://bugs.debian.org/12"' > "$f"
+    LOXPROX_OS_RELEASE="$f" _loxprox_os_supported && fail "Debian 11 accepted" \
+        || pass "Debian 11 with a stray \"12\" in os-release: not supported (the old grep matched it)"
+    [[ "$(LOXPROX_OS_RELEASE="$MOCK_ROOT/no-such-file" _loxprox_os_id)" == "unknown" ]] \
+        && pass "no os-release: 'unknown', not supported" || fail "missing os-release not reported as unknown"
+    grep -qF 'grep -q "bookworm\|12" /etc/os-release' "$PROJECT_DIR/deploy.sh" \
+        && fail "the loose os-release grep is still in deploy.sh" || pass "the loose os-release grep is gone"
+}
+
+# The nginx mock for the TLS group tests: a -c probe is copied to
+# $MOCK_PROBE_SEEN and answered with $MOCK_PROBE_RC (0 = OpenSSL 3.5 accepts
+# the group line, 1 = OpenSSL 3.0 rejects it); everything else passes.
+MOCK_PROBE_RC=0
+MOCK_PROBE_SEEN=""
+nginx_probe_mock() {
+    local f=""
+    while (( $# )); do
+        [[ "$1" == "-c" ]] && f="$2"
+        shift
+    done
+    if [[ -n "$f" ]]; then
+        cp "$f" "$MOCK_PROBE_SEEN"
+        return "$MOCK_PROBE_RC"
+    fi
+    return 0
+}
+
+test_tls_groups() {
+    echo ""
+    echo "━━━ TLS groups — X25519MLKEM768 where nginx accepts it (2026-12, template v9) ━━━"
+    local want='    ssl_ecdh_curve      "X25519MLKEM768 / X25519:prime256v1:secp384r1";'
+    local tls_log='    access_log          /var/log/nginx/loxprox-tls.log loxprox_tls;'
+    local fp_on fp_off n
+    MOCK_PROBE_SEEN="$MOCK_ROOT/probe.seen"
+    nginx() { nginx_probe_mock "$@"; }
+
+    # OpenSSL 3.5 (Debian 13): the probe passes.
+    MOCK_PROBE_RC=0; _LOXPROX_TLS_PQ_OK=""
+    rm -f "$NGINX_SITE" "$NGINX_ACME_CONF" "$MOCK_PROBE_SEEN"
+    configure_nginx >/dev/null 2>&1
+    _loxprox_site_enable_tls >/dev/null 2>&1 || fail "TLS enable failed"
+    [[ "$_LOXPROX_SITE_TEMPLATE_VERSION" == "9" ]] && grep -qx '# LOXPROX-SITE-TEMPLATE-VERSION: 9' "$NGINX_SITE" \
+        && pass "site template v9" || fail "template version not 9"
+    grep -qxF '        ssl_ecdh_curve "X25519MLKEM768 / X25519:prime256v1:secp384r1";' "$MOCK_PROBE_SEEN" \
+        && pass "probe: nginx -t on a throwaway config with exactly the group line" || fail "probe config: $(cat "$MOCK_PROBE_SEEN" 2>&1)"
+    grep -q 'ssl_reject_handshake on;' "$MOCK_PROBE_SEEN" && pass "probe server has an SSL context without a certificate (ssl_reject_handshake)" \
+                                                          || fail "probe lacks ssl_reject_handshake"
+    n=$(find "$(dirname "$NGINX_MAIN_CONF")" -maxdepth 1 -name '.loxprox-tls-probe.*' | wc -l | tr -d ' ')
+    [[ "$n" == "0" ]] && pass "probe file removed after use" || fail "$n probe file(s) left in $(dirname "$NGINX_MAIN_CONF")"
+    n=$(grep -cxF "$want" "$NGINX_SITE")
+    [[ "$n" == "2" ]] && pass "OpenSSL 3.5: the group line in both :1080 servers" || fail "OpenSSL 3.5: $n group line(s), expected 2"
+    awk -v w="$want" 'index($0, "# LOXPROX-TLS-BEGIN") {on = 1} on && $0 == w {f = 1} index($0, "# LOXPROX-TLS-END") {on = 0} END {exit !f}' "$NGINX_SITE" \
+        && pass "…one inside the real server's TLS block" || fail "group line missing from the TLS block"
+    awk -v w="$want" '/listen 1080 ssl default_server;/ {on = 1} on && $0 == w {f = 1} on && /^}/ {on = 0} END {exit !f}' "$NGINX_SITE" \
+        && pass "…one in the :1080 trap default_server (its groups are the ones negotiated)" || fail "group line missing from the :1080 trap"
+    awk -v w="$want" '/listen 80 default_server;/ {on = 1} on && $0 == w {f = 1} on && /^}/ {on = 0} END {exit !f}' "$NGINX_SITE" \
+        && fail "group line in the :80 trap (no TLS there)" || pass "…none in the :80 trap"
+    [[ "$(grep -cxF "$tls_log" "$NGINX_SITE")" == "1" ]] && pass "real TLS server writes loxprox-tls.log" || fail "loxprox-tls.log access_log missing or doubled"
+    grep -qF "log_format loxprox_tls '\$time_iso8601 \$remote_addr sni=\"\$ssl_server_name\" '" "$NGINX_SITE" \
+        && grep -qF "'\$ssl_protocol \$ssl_curve \$ssl_cipher';" "$NGINX_SITE" \
+        && pass "loxprox_tls format: time, client, SNI, protocol, \$ssl_curve, cipher" || fail "loxprox_tls log_format missing or wrong"
+    local scrubbed
+    scrubbed=$(awk '/^log_format loxone_scrubbed / {on = 1} on {print} on && /;$/ {exit}' "$NGINX_SITE")
+    [[ -n "$scrubbed" ]] && ! grep -q 'ssl_' <<<"$scrubbed" \
+        && pass "loxone_scrubbed unchanged (no TLS fields) — CrowdSec's parser, panel and monitor keep their format" \
+        || fail "loxone_scrubbed: $scrubbed"
+    fp_on=$(_loxprox_site_marker_value "$_LOXPROX_SITE_PARAMS_MARKER")
+    _loxprox_site_disable_tls >/dev/null 2>&1
+    [[ "$(grep -c 'ssl_ecdh_curve\|loxprox-tls.log' "$NGINX_SITE")" == "0" ]] && pass "TLS disable strips the group lines and the TLS log" \
+                                                                        || fail "group line / TLS log left in plain mode"
+    _loxprox_site_enable_tls >/dev/null 2>&1
+
+    # OpenSSL 3.0 (Debian 12): the probe fails → no line, the existing TLS
+    # site is regenerated (fingerprint) and stays in TLS mode.
+    MOCK_PROBE_RC=1; _LOXPROX_TLS_PQ_OK=""
+    configure_nginx >/dev/null 2>&1
+    fp_off=$(_loxprox_site_marker_value "$_LOXPROX_SITE_PARAMS_MARKER")
+    [[ -n "$fp_on" && "$fp_on" != "$fp_off" ]] && pass "probe result is part of the render fingerprint" || fail "fingerprint ignores the probe ($fp_on / $fp_off)"
+    [[ "$(grep -c 'ssl_ecdh_curve' "$NGINX_SITE")" == "0" ]] && pass "OpenSSL 3.0: no ssl_ecdh_curve at all (OpenSSL's defaults)" \
+                                                            || fail "OpenSSL 3.0: a group line was written — nginx -t would fail"
+    grep -q '# LOXPROX-TLS-BEGIN' "$NGINX_SITE" && grep -q 'listen 1080 ssl default_server;' "$NGINX_SITE" \
+        && pass "…and the regenerated site is still in TLS mode (no silent downgrade)" || fail "regeneration dropped the TLS block"
+
+    # Back on OpenSSL 3.5 (e.g. after the upgrade to Debian 13): the next run adds it.
+    MOCK_PROBE_RC=0; _LOXPROX_TLS_PQ_OK=""
+    configure_nginx >/dev/null 2>&1
+    [[ "$(grep -cxF "$want" "$NGINX_SITE")" == "2" ]] && pass "probe passes again → the TLS site is regenerated with the group line" \
+                                                      || fail "group line not restored after the probe passed"
+
+    # The probe runs once per deploy: a cached result is not probed again.
+    rm -f "$MOCK_PROBE_SEEN"
+    _loxprox_tls_pq_detect
+    [[ ! -e "$MOCK_PROBE_SEEN" ]] && pass "probe result cached for the rest of the run" || fail "probe ran again despite the cache"
+
+    nginx() { true; }
+    MOCK_PROBE_RC=0; _LOXPROX_TLS_PQ_OK=""
+    rm -f "$NGINX_SITE" "$NGINX_ACME_CONF" "$MOCK_PROBE_SEEN"
+}
+
+test_crowdsec_packages() {
+    echo ""
+    echo "━━━ CrowdSec packages — any suite, Debian pin, nftables bouncer (2026-12) ━━━"
+    local calls="$MOCK_ROOT/apt.calls" installed="$MOCK_ROOT/dpkg.installed" out
+    apt-get() {
+        printf '%s\n' "$*" >> "$calls"
+        case "$*" in
+            *" install "*crowdsec-firewall-bouncer-nftables*) echo crowdsec-firewall-bouncer-nftables >> "$installed" ;;
+            *" remove -y crowdsec-firewall-bouncer") grep -vx crowdsec-firewall-bouncer "$installed" > "$installed.t"; mv "$installed.t" "$installed" ;;
+        esac
+        return 0
+    }
+    dpkg-query() { grep -qx -- "${*: -1}" "$installed" && printf 'install ok installed'; return 0; }
+
+    # Fresh install: packagecloud's -nftables package, nothing removed.
+    : > "$calls"; : > "$installed"
+    _loxprox_install_firewall_bouncer >/dev/null 2>&1
+    [[ "$(cat "$calls")" == "-o DPkg::Lock::Timeout=300 install -y -o Dpkg::Options::=--force-confold crowdsec-firewall-bouncer-nftables" ]] \
+        && pass "fresh install: crowdsec-firewall-bouncer-nftables (never Debian's crowdsec-firewall-bouncer)" || fail "fresh install apt calls: $(tr '\n' ';' < "$calls")"
+
+    # An earlier release's install: Debian's 0.0.25 is replaced, then removed — never purged.
+    : > "$calls"; echo crowdsec-firewall-bouncer > "$installed"
+    _loxprox_install_firewall_bouncer >/dev/null 2>&1
+    [[ "$(cat "$calls")" == $'-o DPkg::Lock::Timeout=300 install -y -o Dpkg::Options::=--force-confold crowdsec-firewall-bouncer-nftables\n-o DPkg::Lock::Timeout=300 remove -y crowdsec-firewall-bouncer' ]] \
+        && pass "Debian's bouncer: -nftables installed first (keeps the API key), then Debian's package removed" \
+        || fail "migration apt calls: $(tr '\n' ';' < "$calls")"
+    grep -q 'purge' "$calls" && fail "purge used (deletes the .local key and the registration)" || pass "no purge"
+    : > "$calls"
+    _loxprox_install_firewall_bouncer >/dev/null 2>&1
+    [[ ! -s "$calls" ]] && pass "second run: nothing to do" || fail "second run apt calls: $(tr '\n' ';' < "$calls")"
+    : > "$calls"; printf '%s\n' crowdsec-firewall-bouncer-nftables crowdsec-firewall-bouncer > "$installed"
+    _loxprox_install_firewall_bouncer >/dev/null 2>&1
+    [[ "$(cat "$calls")" == "-o DPkg::Lock::Timeout=300 remove -y crowdsec-firewall-bouncer" ]] \
+        && pass "both installed (an earlier removal failed): Debian's removed now" || fail "leftover removal: $(tr '\n' ';' < "$calls")"
+    : > "$calls"; echo crowdsec-firewall-bouncer-iptables > "$installed"
+    _loxprox_install_firewall_bouncer >/dev/null 2>&1
+    [[ ! -s "$calls" ]] && pass "an operator's -iptables variant is left alone" || fail "-iptables install touched: $(tr '\n' ';' < "$calls")"
+    grep -qE '^[^#]*install -y crowdsec-firewall-bouncer([^-]|$)' "$PROJECT_DIR/deploy.sh" "$PROJECT_DIR/tunnel-relay/install-relay.sh" \
+        && fail "an 'install -y crowdsec-firewall-bouncer' (Debian's package) is left" || pass "no script installs Debian's crowdsec-firewall-bouncer"
+
+    # Repository line: "any any", one line for Debian 12 and 13.
+    [[ "$(_loxprox_crowdsec_repo_line)" == "deb [signed-by=$CROWDSEC_APT_KEYRING] https://packagecloud.io/crowdsec/crowdsec/any any main" ]] \
+        && pass "repository line: packagecloud 'any any main', signed-by the pinned keyring" || fail "repo line: $(_loxprox_crowdsec_repo_line)"
+    mkdir -p "$(dirname "$CROWDSEC_APT_LIST")"
+    printf 'deb [signed-by=%s] https://packagecloud.io/crowdsec/crowdsec/debian bookworm main\n' "$CROWDSEC_APT_KEYRING" > "$CROWDSEC_APT_LIST"
+    : > "$calls"
+    _loxprox_crowdsec_repo_migrate >/dev/null 2>&1
+    [[ "$(cat "$CROWDSEC_APT_LIST")" == "$(_loxprox_crowdsec_repo_line)" ]] && pass "earlier release's 'debian bookworm' line moved to 'any any'" \
+                                                                          || fail "old line not migrated: $(cat "$CROWDSEC_APT_LIST")"
+    grep -qx -- '-o DPkg::Lock::Timeout=300 update -q' "$calls" && pass "…followed by apt-get update" || fail "no apt-get update after the change"
+    : > "$calls"
+    _loxprox_crowdsec_repo_migrate >/dev/null 2>&1
+    [[ ! -s "$calls" ]] && pass "current line: untouched, no update" || fail "current line rewritten: $(tr '\n' ';' < "$calls")"
+    printf 'deb [signed-by=/etc/apt/keyrings/x.gpg] https://mirror.example/crowdsec any main\n' > "$CROWDSEC_APT_LIST"
+    out=$(_loxprox_crowdsec_repo_migrate 2>&1)
+    grep -q 'mirror.example' "$CROWDSEC_APT_LIST" && grep -q 'not the line deploy.sh writes' <<<"$out" \
+        && pass "an operator's own CrowdSec source is left alone (with a warning)" || fail "operator line changed or not reported"
+    for f in "$PROJECT_DIR/deploy.sh" "$PROJECT_DIR/tunnel-relay/install-relay.sh" "$PROJECT_DIR/phase2-gateway/install-gateway.sh"; do
+        grep -qE '^[^#]*(echo|printf).*crowdsec/crowdsec/debian bookworm main' "$f" \
+            && fail "$(basename "$f") still writes the 'debian bookworm' suite" || pass "$(basename "$f") writes no 'debian bookworm' suite"
+    done
+
+    # Pin: Debian's crowdsec / crowdsec-firewall-bouncer never installed.
+    _loxprox_crowdsec_write_pin
+    grep -qx 'Package: crowdsec crowdsec-firewall-bouncer' "$CROWDSEC_APT_PIN" && grep -qx 'Pin: release o=Debian' "$CROWDSEC_APT_PIN" \
+        && grep -qx 'Pin-Priority: -1' "$CROWDSEC_APT_PIN" && pass "apt pin: Debian's crowdsec and crowdsec-firewall-bouncer at -1" \
+        || fail "pin file: $(cat "$CROWDSEC_APT_PIN" 2>&1)"
+
+    # The AppSec include's key: .local (Debian's package) wins, else the main
+    # yaml (packagecloud's postinst); placeholders are no key.
+    mkdir -p "$(dirname "$CROWDSEC_BOUNCER_CONF")"
+    rm -f "$CROWDSEC_BOUNCER_CONF" "$CROWDSEC_BOUNCER_CONF.local"
+    # shellcheck disable=SC2016  # literal placeholder
+    printf 'mode: nftables\napi_key: ${API_KEY}\n' > "$CROWDSEC_BOUNCER_CONF"
+    printf 'mode: nftables\napi_key: local-key-123\n' > "$CROWDSEC_BOUNCER_CONF.local"
+    [[ "$(_loxprox_bouncer_api_key)" == "local-key-123" ]] && pass "API key from the .local override (installs from earlier releases)" \
+                                                          || fail "key: '$(_loxprox_bouncer_api_key)'"
+    rm -f "$CROWDSEC_BOUNCER_CONF.local"
+    printf 'mode: nftables\napi_key: main-key-456\n' > "$CROWDSEC_BOUNCER_CONF"
+    [[ "$(_loxprox_bouncer_api_key)" == "main-key-456" ]] && pass "API key from the main yaml (packagecloud's package, new installs)" \
+                                                         || fail "key: '$(_loxprox_bouncer_api_key)'"
+    printf 'mode: nftables\n# non-local crowdsec setup: please specify both api_url and api_key manually\n' > "$CROWDSEC_BOUNCER_CONF.local"
+    [[ "$(_loxprox_bouncer_api_key)" == "main-key-456" ]] && pass ".local without api_key → main yaml's key" || fail "key: '$(_loxprox_bouncer_api_key)'"
+    # shellcheck disable=SC2016  # literal placeholder
+    printf 'api_key: ${API_KEY}\n' > "$CROWDSEC_BOUNCER_CONF"
+    printf 'api_key: <API_KEY>\n' > "$CROWDSEC_BOUNCER_CONF.local"
+    _loxprox_bouncer_api_key >/dev/null && fail "a placeholder was taken for a key" || pass "placeholders only → no key (the AppSec step degrades instead)"
+    rm -f "$CROWDSEC_BOUNCER_CONF" "$CROWDSEC_BOUNCER_CONF.local" "$CROWDSEC_APT_LIST" "$CROWDSEC_APT_PIN" "$calls" "$installed"
+
+    apt-get() { true; }
+    dpkg-query() { return 1; }
+}
+
 # ── Cleanup ──────────────────────────────────────────────────────────────────
 
 cleanup() {
@@ -3326,6 +3546,11 @@ test_gateway_metric_readers
 # 2026-10-21 CrowdSec acquisition
 test_crowdsec_acquisition_dedupe
 test_gateway_acquisition_checks
+
+# 2026-12 Debian 13, CrowdSec "any" suite, post-quantum TLS (ADR 0007)
+test_os_gate
+test_tls_groups
+test_crowdsec_packages
 
 echo ""
 echo "═══════════════════════════════════════════════════════════════════════════════"
