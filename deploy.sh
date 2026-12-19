@@ -1203,6 +1203,49 @@ _loxprox_bootstrap_config_interactive() {
 #
 # Env vars: LOXPROX_GPG_VERIFY_MODE=soft|hard   LOXPROX_GPG_QUORUM=N
 #
+# 2026-12: every gpg call that reads a key runs against a throwaway, empty
+# GNUPGHOME. On a fresh host root has no ~/.gnupg, and gnupg 2.4 (Debian 13)
+# then exits 2 from `gpg --dry-run --import` ("keyblock resource
+# '/root/.gnupg/pubring.kbx': No such file or directory") although the key
+# is fine — every fresh install aborted with "GPG key is invalid". Nothing
+# of the operator's own keyring is read or written either. The exit code of
+# gpg is not trusted; the callers check its output.
+_loxprox_gpg_isolated() {
+    local home rc=0
+    home=$(mktemp -d) || return 1
+    chmod 700 "$home"
+    GNUPGHOME="$home" gpg --batch --no-tty --no-autostart "$@" || rc=$?
+    # gnupg 2.4 may start keyboxd / gpg-agent for a new home; stop them so
+    # the directory can go.
+    if command -v gpgconf >/dev/null 2>&1; then
+        gpgconf --homedir "$home" --kill all >/dev/null 2>&1 || true
+    fi
+    rm -rf "$home"
+    return "$rc"
+}
+
+# --with-colons listing of the key file(s) in $1, empty on unparsable input.
+_loxprox_gpg_show_keys() {
+    local out
+    out=$(_loxprox_gpg_isolated --show-keys --with-fingerprint --with-colons "$1" 2>/dev/null) || true
+    printf '%s' "$out"
+}
+
+# 0 when $1 holds at least one OpenPGP public key.
+_loxprox_gpg_key_valid() {
+    local out
+    [[ -s "$1" ]] || return 1
+    out=$(_loxprox_gpg_show_keys "$1")
+    grep -q '^pub:' <<<"$out"
+}
+
+# Fingerprint of the first primary key in $1 (empty if none).
+_loxprox_gpg_primary_fpr() {
+    local out
+    out=$(_loxprox_gpg_show_keys "$1")
+    awk -F: '$1 == "pub" { want = 1; next } want && $1 == "fpr" { print $10; want = 0; done = 1 } done { exit }' <<<"$out"
+}
+
 verify_crowdsec_key() {
     local primary_key="$1"
     local mode="${LOXPROX_GPG_VERIFY_MODE:-soft}"
@@ -1217,8 +1260,7 @@ verify_crowdsec_key() {
     )
 
     local primary_fpr
-    primary_fpr=$(gpg --show-keys --with-fingerprint --with-colons "$primary_key" 2>/dev/null \
-                  | awk -F: '$1=="fpr" && !n++ {print $10}')
+    primary_fpr=$(_loxprox_gpg_primary_fpr "$primary_key")
     if [[ -z "$primary_fpr" ]]; then
         error "verify_crowdsec_key: could not extract fingerprint from primary key"
         return 1
@@ -1236,8 +1278,7 @@ verify_crowdsec_key() {
             rm -f "$tmp"
             continue
         fi
-        fpr=$(gpg --show-keys --with-fingerprint --with-colons "$tmp" 2>/dev/null \
-              | awk -F: '$1=="fpr" && !n++ {print $10}')
+        fpr=$(_loxprox_gpg_primary_fpr "$tmp")
         rm -f "$tmp"
         if [[ -z "$fpr" ]]; then
             unreachable=$((unreachable + 1))
@@ -3881,8 +3922,9 @@ install_crowdsec() {
         # Download key to temp file first — eliminates pipe-to-shell vector
         curl -fsSL -o "$tmp_key" "https://packagecloud.io/crowdsec/crowdsec/gpgkey"
 
-        # Minimal sanity check: must be a valid GPG key payload
-        if ! gpg --dry-run --import "$tmp_key" &>/dev/null; then
+        # Minimal sanity check: must be a valid GPG key payload (checked in a
+        # throwaway GNUPGHOME — see _loxprox_gpg_isolated).
+        if ! _loxprox_gpg_key_valid "$tmp_key"; then
             rm -f "$tmp_key"
             error "Downloaded CrowdSec GPG key is invalid. Possible MITM or CDN compromise."
             exit 1
@@ -3896,7 +3938,13 @@ install_crowdsec() {
             exit 1
         fi
 
-        gpg --dearmor < "$tmp_key" > "$keyring"
+        mkdir -p "$(dirname "$keyring")"
+        if ! _loxprox_gpg_isolated --dearmor < "$tmp_key" > "$keyring" || [[ ! -s "$keyring" ]]; then
+            rm -f "$tmp_key" "$keyring"
+            error "Could not write the CrowdSec keyring $keyring."
+            exit 1
+        fi
+        chmod 0644 "$keyring"
         rm -f "$tmp_key"
 
         mkdir -p "$(dirname "$CROWDSEC_APT_LIST")"

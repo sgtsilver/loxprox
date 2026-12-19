@@ -815,6 +815,35 @@ EOF
 # so the relay is the enforcement point for the tunnel path.
 # ═══════════════════════════════════════════════════════════════════════════════
 
+# 2026-12: gpg reads keys in a throwaway GNUPGHOME. On a fresh host root has
+# no ~/.gnupg and gnupg 2.4 (Debian 13) exits 2 from `gpg --dry-run --import`
+# although the key is fine. Same helpers as deploy.sh; gpg's exit code is not
+# trusted, the callers check its output.
+relay_gpg_isolated() {
+    local home rc=0
+    home=$(mktemp -d) || return 1
+    chmod 700 "$home"
+    GNUPGHOME="$home" gpg --batch --no-tty --no-autostart "$@" || rc=$?
+    if command -v gpgconf >/dev/null 2>&1; then
+        gpgconf --homedir "$home" --kill all >/dev/null 2>&1 || true
+    fi
+    rm -rf "$home"
+    return "$rc"
+}
+
+relay_gpg_primary_fpr() {
+    local out
+    out=$(relay_gpg_isolated --show-keys --with-fingerprint --with-colons "$1" 2>/dev/null) || true
+    awk -F: '$1 == "pub" { want = 1; next } want && $1 == "fpr" { print $10; want = 0; done = 1 } done { exit }' <<<"$out"
+}
+
+relay_gpg_key_valid() {
+    local out
+    [[ -s "$1" ]] || return 1
+    out=$(relay_gpg_isolated --show-keys --with-colons "$1" 2>/dev/null) || true
+    grep -q '^pub:' <<<"$out"
+}
+
 verify_crowdsec_key() {
     # Cross-check the packagecloud key fingerprint against independent public
     # keyservers before importing (same design as deploy.sh — see there for
@@ -829,8 +858,7 @@ verify_crowdsec_key() {
     )
 
     local primary_fpr
-    primary_fpr=$(gpg --show-keys --with-fingerprint --with-colons "$primary_key" 2>/dev/null \
-                  | awk -F: '$1=="fpr" && !n++ {print $10}')
+    primary_fpr=$(relay_gpg_primary_fpr "$primary_key")
     [[ -n "$primary_fpr" ]] || { error "Could not extract fingerprint from primary key"; return 1; }
     info "Primary key fingerprint: $primary_fpr"
 
@@ -842,8 +870,7 @@ verify_crowdsec_key() {
         if ! curl -fsSL --max-time 15 -o "$tmp" "$url" 2>/dev/null; then
             rm -f "$tmp"; continue
         fi
-        fpr=$(gpg --show-keys --with-fingerprint --with-colons "$tmp" 2>/dev/null \
-              | awk -F: '$1=="fpr" && !n++ {print $10}')
+        fpr=$(relay_gpg_primary_fpr "$tmp")
         rm -f "$tmp"
         [[ -z "$fpr" ]] && continue
         if [[ "$fpr" == "$primary_fpr" ]]; then
@@ -1088,7 +1115,7 @@ EOF
         local tmp_key
         tmp_key=$(mktemp)
         curl -fsSL -o "$tmp_key" "https://packagecloud.io/crowdsec/crowdsec/gpgkey"
-        if ! gpg --dry-run --import "$tmp_key" &>/dev/null; then
+        if ! relay_gpg_key_valid "$tmp_key"; then
             rm -f "$tmp_key"
             error "Downloaded CrowdSec GPG key is invalid. Possible MITM."
             exit 1
@@ -1099,7 +1126,11 @@ EOF
             exit 1
         fi
         mkdir -p /etc/apt/keyrings
-        gpg --dearmor < "$tmp_key" > "$keyring"
+        if ! relay_gpg_isolated --dearmor < "$tmp_key" > "$keyring" || [[ ! -s "$keyring" ]]; then
+            rm -f "$tmp_key" "$keyring"
+            error "Could not write the CrowdSec keyring $keyring."
+            exit 1
+        fi
         rm -f "$tmp_key"
         printf '%s\n' "$repo_line" > /etc/apt/sources.list.d/crowdsec.list
         apt-get update -q

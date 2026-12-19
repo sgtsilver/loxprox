@@ -85,9 +85,17 @@ echo "[+] Installing CrowdSec..."
 # Hard-fail (=hard): abort when quorum can't be reached.
 # Any CONFLICTING fingerprint is always fatal — that's a positive attack signal.
 KEYRING="/etc/apt/keyrings/crowdsec-archive-keyring.gpg"
+# 2026-12: gpg works in a throwaway GNUPGHOME — on a fresh host root has no
+# ~/.gnupg and gnupg 2.4 (Debian 13) exits 2 from --dry-run --import even for
+# a valid key. Removed on exit.
+GNUPGHOME=$(mktemp -d)
+export GNUPGHOME
+chmod 700 "$GNUPGHOME"
+trap 'gpgconf --homedir "$GNUPGHOME" --kill all >/dev/null 2>&1 || true; rm -rf "$GNUPGHOME"' EXIT
 TMP_KEY=$(mktemp)
 curl -fsSL -o "$TMP_KEY" "https://packagecloud.io/crowdsec/crowdsec/gpgkey"
-if ! gpg --dry-run --import "$TMP_KEY" &>/dev/null; then
+KEY_LIST=$(gpg --batch --show-keys --with-colons "$TMP_KEY" 2>/dev/null) || true
+if ! grep -q '^pub:' <<<"$KEY_LIST"; then
     rm -f "$TMP_KEY"
     echo "ERROR: CrowdSec GPG key download failed or is invalid."
     exit 1

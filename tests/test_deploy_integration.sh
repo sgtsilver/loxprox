@@ -259,6 +259,63 @@ test_gpg_verifier() {
     fi
 }
 
+# 2026-12: the key sanity check ran `gpg --dry-run --import`, which gnupg 2.4
+# fails with rc 2 when root has no ~/.gnupg yet — every fresh Debian 13
+# install aborted with "GPG key is invalid". The checks now run in a
+# throwaway GNUPGHOME; here with an empty HOME and no GNUPGHOME at all.
+test_gpg_isolated_home() {
+    echo ""
+    echo "━━━ CrowdSec key check — fresh host without ~/.gnupg (2026-12) ━━━"
+    if ! command -v gpg >/dev/null 2>&1; then
+        pass "(gpg not installed here — runs in the Debian container jobs)"
+        return 0
+    fi
+    local d gen_home key fpr got out
+    d=$(mktemp -d)
+    gen_home="$d/gen"
+    mkdir -m 700 "$gen_home"
+    # A real key, generated in its own home (no network in the test).
+    GNUPGHOME="$gen_home" gpg --batch --no-tty --passphrase '' \
+        --pinentry-mode loopback --quick-gen-key 'LoxProx CI <ci@example.invalid>' ed25519 sign never >/dev/null 2>&1
+    key="$d/key.asc"
+    GNUPGHOME="$gen_home" gpg --batch --armor --export > "$key" 2>/dev/null
+    out=$(GNUPGHOME="$gen_home" gpg --batch --with-colons --list-keys 2>/dev/null) || true
+    fpr=$(awk -F: '$1 == "fpr" { print $10; exit }' <<<"$out")
+    gpgconf --homedir "$gen_home" --kill all >/dev/null 2>&1 || true
+    if [[ ! -s "$key" || -z "$fpr" ]]; then
+        fail "could not generate a test key"
+        rm -rf "$d"
+        return 0
+    fi
+    mkdir -m 700 "$d/home"
+    printf 'not a key\n' > "$d/garbage"
+    : > "$d/empty"
+
+    # The old check, for the record: on gnupg 2.4 it fails here.
+    if (unset GNUPGHOME; HOME="$d/home" gpg --dry-run --import "$key") >/dev/null 2>&1; then
+        pass "(this gnupg accepts --dry-run --import without ~/.gnupg)"
+    else
+        pass "(this gnupg fails --dry-run --import without ~/.gnupg — the bug the isolated home fixes)"
+    fi
+    rm -rf "$d/home/.gnupg"
+
+    (unset GNUPGHOME; HOME="$d/home" _loxprox_gpg_key_valid "$key") \
+        && pass "valid key accepted with an empty HOME and no GNUPGHOME" || fail "valid key rejected on a fresh host"
+    got=$(unset GNUPGHOME; HOME="$d/home" _loxprox_gpg_primary_fpr "$key")
+    [[ "$got" == "$fpr" ]] && pass "primary fingerprint read in the throwaway home ($fpr)" || fail "fingerprint '$got', expected '$fpr'"
+    (unset GNUPGHOME; HOME="$d/home" _loxprox_gpg_key_valid "$d/garbage") \
+        && fail "garbage accepted as a key" || pass "garbage rejected"
+    (unset GNUPGHOME; HOME="$d/home" _loxprox_gpg_key_valid "$d/empty") \
+        && fail "empty file accepted as a key" || pass "empty file rejected"
+    (unset GNUPGHOME; HOME="$d/home" _loxprox_gpg_isolated --dearmor < "$key" > "$d/keyring.gpg") \
+        && [[ -s "$d/keyring.gpg" ]] && pass "dearmor into the apt keyring works in the throwaway home" || fail "dearmor failed"
+    [[ ! -e "$d/home/.gnupg" ]] && pass "the operator's ~/.gnupg is neither read nor created" || fail "~/.gnupg was created"
+    # No throwaway homes left behind.
+    out=$(find "${TMPDIR:-/tmp}" -maxdepth 1 -newer "$key" -type d -name 'tmp.*' 2>/dev/null) || true
+    [[ -z "$out" ]] && pass "throwaway GNUPGHOMEs removed" || fail "left behind: $out"
+    rm -rf "$d"
+}
+
 test_setup_firewall() {
     echo ""
     echo "━━━ setup_firewall() ━━━"
@@ -3294,8 +3351,11 @@ nginx_probe_mock() {
 test_tls_groups() {
     echo ""
     echo "━━━ TLS groups — X25519MLKEM768 where nginx accepts it (2026-12, template v9) ━━━"
-    local want='    ssl_ecdh_curve      "X25519MLKEM768 / X25519:prime256v1:secp384r1";'
-    local tls_log='    access_log          /var/log/nginx/loxprox-tls.log loxprox_tls;'
+    # Compared without the leading indent: the TLS block sits one level
+    # deeper (8 spaces) than the trap server's directives (4).
+    local want='ssl_ecdh_curve      "X25519MLKEM768 / X25519:prime256v1:secp384r1";'
+    local tls_log='access_log          /var/log/nginx/loxprox-tls.log loxprox_tls;'
+    local want_re='^[[:space:]]+ssl_ecdh_curve      "X25519MLKEM768 / X25519:prime256v1:secp384r1";$'
     local fp_on fp_off n
     # An earlier test leaves TLS_DOMAIN empty; the TLS block needs a name.
     local TLS_DOMAIN="loxprox.example.com" EXTRA_SERVER_NAMES=""
@@ -3315,15 +3375,15 @@ test_tls_groups() {
                                                           || fail "probe lacks ssl_reject_handshake"
     n=$(find "$(dirname "$NGINX_MAIN_CONF")" -maxdepth 1 -name '.loxprox-tls-probe.*' | wc -l | tr -d ' ')
     [[ "$n" == "0" ]] && pass "probe file removed after use" || fail "$n probe file(s) left in $(dirname "$NGINX_MAIN_CONF")"
-    n=$(grep -cxF "$want" "$NGINX_SITE")
+    n=$(grep -cE "$want_re" "$NGINX_SITE")
     [[ "$n" == "2" ]] && pass "OpenSSL 3.5: the group line in both :1080 servers" || fail "OpenSSL 3.5: $n group line(s), expected 2"
-    awk -v w="$want" 'index($0, "# LOXPROX-TLS-BEGIN") {on = 1} on && $0 == w {f = 1} index($0, "# LOXPROX-TLS-END") {on = 0} END {exit !f}' "$NGINX_SITE" \
+    awk -v w="$want" '{l = $0; sub(/^[ \t]+/, "", l)} index($0, "# LOXPROX-TLS-BEGIN") {on = 1} on && l == w {f = 1} index($0, "# LOXPROX-TLS-END") {on = 0} END {exit !f}' "$NGINX_SITE" \
         && pass "…one inside the real server's TLS block" || fail "group line missing from the TLS block"
-    awk -v w="$want" '/listen 1080 ssl default_server;/ {on = 1} on && $0 == w {f = 1} on && /^}/ {on = 0} END {exit !f}' "$NGINX_SITE" \
+    awk -v w="$want" '{l = $0; sub(/^[ \t]+/, "", l)} /listen 1080 ssl default_server;/ {on = 1} on && l == w {f = 1} on && /^}/ {on = 0} END {exit !f}' "$NGINX_SITE" \
         && pass "…one in the :1080 trap default_server (its groups are the ones negotiated)" || fail "group line missing from the :1080 trap"
-    awk -v w="$want" '/listen 80 default_server;/ {on = 1} on && $0 == w {f = 1} on && /^}/ {on = 0} END {exit !f}' "$NGINX_SITE" \
+    awk -v w="$want" '{l = $0; sub(/^[ \t]+/, "", l)} /listen 80 default_server;/ {on = 1} on && l == w {f = 1} on && /^}/ {on = 0} END {exit !f}' "$NGINX_SITE" \
         && fail "group line in the :80 trap (no TLS there)" || pass "…none in the :80 trap"
-    [[ "$(grep -cxF "$tls_log" "$NGINX_SITE")" == "1" ]] && pass "real TLS server writes loxprox-tls.log" || fail "loxprox-tls.log access_log missing or doubled"
+    [[ "$(sed 's/^[[:space:]]*//' "$NGINX_SITE" | grep -cxF "$tls_log")" == "1" ]] && pass "real TLS server writes loxprox-tls.log" || fail "loxprox-tls.log access_log missing or doubled"
     grep -qF "log_format loxprox_tls '\$time_iso8601 \$remote_addr sni=\"\$ssl_server_name\" '" "$NGINX_SITE" \
         && grep -qF "'\$ssl_protocol \$ssl_curve \$ssl_cipher';" "$NGINX_SITE" \
         && pass "loxprox_tls format: time, client, SNI, protocol, \$ssl_curve, cipher" || fail "loxprox_tls log_format missing or wrong"
@@ -3352,7 +3412,7 @@ test_tls_groups() {
     # Back on OpenSSL 3.5 (e.g. after the upgrade to Debian 13): the next run adds it.
     MOCK_PROBE_RC=0; _LOXPROX_TLS_PQ_OK=""
     configure_nginx >/dev/null 2>&1
-    [[ "$(grep -cxF "$want" "$NGINX_SITE")" == "2" ]] && pass "probe passes again → the TLS site is regenerated with the group line" \
+    [[ "$(grep -cE "$want_re" "$NGINX_SITE")" == "2" ]] && pass "probe passes again → the TLS site is regenerated with the group line" \
                                                       || fail "group line not restored after the probe passed"
 
     # The probe runs once per deploy: a cached result is not probed again.
@@ -3476,6 +3536,7 @@ test_validate_ip
 test_validate_network
 test_apply_sysctls
 test_gpg_verifier
+test_gpg_isolated_home
 test_setup_firewall
 test_configure_nginx
 test_configure_crowdsec
