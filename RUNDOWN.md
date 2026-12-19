@@ -3,13 +3,16 @@
 **Status:** Published on GitHub  
 **Repo:** https://github.com/sgtsilver/loxprox  
 **Version:** 3.0.0 (released)  
-**Last updated:** 2026-11-21 (v3.0.0 — scanner elimination after the 2026-10-18 Loxone breach: Host/SNI gate and
+**Last updated:** 2026-12-20 (the reference deployment moved to a fresh Debian 13 host: post-quantum TLS,
+`X25519MLKEM768`, on the public port `:1080`, X25519 clients unchanged; hostname, port and certificate stayed the same,
+so clients need no re-setup. The old Debian 12 host keeps running for rollback until it is retired. Code: PR #58,
+ADR 0007)  
+**Previous:** 2026-11-21 (v3.0.0 — scanner elimination after the 2026-10-18 Loxone breach: Host/SNI gate and
 scanner trap with HARD/SOFT ban ladders, plain admin webservice paths answered 403 from the internet, root SSH login
 off in HARD mode, `TRUSTED_SOURCES` replaces the CrowdSec whitelist as the nginx trust set, `TRAP_EXEMPT_IPS`,
 `GUI_HOSTS`, `server_tokens off`, unattended-upgrades matching `oldstable-security` again, one CrowdSec acquisition
 per log and a rollback-protected daily hub refresh; read CHANGELOG "Behaviour changes you must act on" before
-upgrading)  
-**Previous:** 2026-10-06 (v2.3.0 — calm ops console Panel and the 2026-10-05 health-audit follow-ups)
+upgrading)
 
 ---
 
@@ -171,7 +174,8 @@ The Miniserver Gen 1 CPU cannot handle SSL. The gateway terminates TLS and speak
 
 | Platform | Status | Notes |
 |----------|--------|-------|
-| Debian 12 VM (Proxmox) | ✅ Production (Debian 13: supported, CI-tested) | 1 vCPU, 1 GB RAM, 5 GB disk |
+| Debian 13 VM (Proxmox) | ✅ Production since 2026-12-20, post-quantum TLS on `:1080` | 1 vCPU, 1 GB RAM, 5 GB disk minimum; the reference VM has 2 vCPU, 2 GB RAM |
+| Debian 12 VM (Proxmox) | ✅ Supported, CI-tested (production until 2026-12-20) | 1 vCPU, 1 GB RAM, 5 GB disk |
 | Raspberry Pi 4/5 | ⚠️ In scope, not a tested target | Official ARM64 packages; the tested target is a Debian 12 or 13 VM |
 | Raspberry Pi 3 | ⚠️ In scope, not a tested target | Requires 64-bit Raspberry Pi OS |
 | Raspberry Pi 2 | ⚠️ Partial | Needs 64-bit kernel or manual compile |

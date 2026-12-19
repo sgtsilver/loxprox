@@ -195,7 +195,7 @@ DISCORD_WEBHOOK_URL=""                     # optionales Alerting — leer lassen
 | Disk | 5 GB | 10 GB |
 | OS | Debian 12 (Bookworm) oder Debian 13 (Trixie), 64-bit | Debian 13 |
 
-**Unterstützte Ziele: eine Debian-12- (Bookworm) oder Debian-13-VM (Trixie)** ([ADR 0007](docs/adr/0007-debian-13-and-post-quantum-tls.md)). Die CI lässt die Container-Tests auf beiden Releases laufen; die Referenz-Installation läuft auf Debian 12. CrowdSec kommt aus der distributionsunabhängigen `any`-Suite von packagecloud (eine `trixie`-Suite gibt es nicht), und ein apt-Pin hält Debians eigene, ältere `crowdsec`-Pakete fern. `deploy.sh` warnt bei jedem anderen OS nur („continuing“). Das aktuelle Raspberry Pi OS ist ungetestet.
+**Unterstützte Ziele: eine Debian-12- (Bookworm) oder Debian-13-VM (Trixie)** ([ADR 0007](docs/adr/0007-debian-13-and-post-quantum-tls.md)). Die CI lässt die Container-Tests auf beiden Releases laufen; die Referenz-Installation läuft auf Debian 13 (seit 2026-12-20, mit Post-Quantum-TLS auf `:1080`). CrowdSec kommt aus der distributionsunabhängigen `any`-Suite von packagecloud (eine `trixie`-Suite gibt es nicht), und ein apt-Pin hält Debians eigene, ältere `crowdsec`-Pakete fern. `deploy.sh` warnt bei jedem anderen OS nur („continuing“). Das aktuelle Raspberry Pi OS ist ungetestet.
 
 **Post-Quantum-TLS auf Debian 13:** Mit `ENABLE_TLS=true` auf einem Host, dessen nginx OpenSSL 3.5 oder neuer nutzt (Debian 13), bevorzugt `:1080` den hybriden Schlüsselaustausch `X25519MLKEM768`; Debian 12 mit OpenSSL 3.0 bleibt bei den klassischen Gruppen. Siehe [TLS-SETUP](docs/TLS-SETUP.de.md#post-quantum-schlüsselaustausch-debian-13).
 

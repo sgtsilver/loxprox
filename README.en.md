@@ -194,7 +194,7 @@ DISCORD_WEBHOOK_URL=""                     # optional alerting — leave empty t
 | Disk | 5 GB | 10 GB |
 | OS | Debian 12 (Bookworm) or Debian 13 (Trixie), 64-bit | Debian 13 |
 
-**Supported targets: a Debian 12 (Bookworm) or Debian 13 (Trixie) VM** ([ADR 0007](docs/adr/0007-debian-13-and-post-quantum-tls.md)). CI runs the container tests on both releases; the reference deployment runs Debian 12. CrowdSec comes from packagecloud's distro-agnostic `any` suite (there is no `trixie` suite), and an apt pin keeps Debian's own, older `crowdsec` packages out. `deploy.sh` only warns on any other OS ("continuing"). Current Raspberry Pi OS is untested.
+**Supported targets: a Debian 12 (Bookworm) or Debian 13 (Trixie) VM** ([ADR 0007](docs/adr/0007-debian-13-and-post-quantum-tls.md)). CI runs the container tests on both releases; the reference deployment runs Debian 13 (since 2026-12-20, with post-quantum TLS on `:1080`). CrowdSec comes from packagecloud's distro-agnostic `any` suite (there is no `trixie` suite), and an apt pin keeps Debian's own, older `crowdsec` packages out. `deploy.sh` only warns on any other OS ("continuing"). Current Raspberry Pi OS is untested.
 
 **Post-quantum TLS on Debian 13:** with `ENABLE_TLS=true` on a host whose nginx uses OpenSSL 3.5 or newer (Debian 13), `:1080` prefers the hybrid key exchange `X25519MLKEM768`; Debian 12's OpenSSL 3.0 keeps the classical groups. See [TLS-SETUP](docs/TLS-SETUP.md#post-quantum-key-exchange-debian-13).
 
